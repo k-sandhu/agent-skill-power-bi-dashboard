@@ -1,0 +1,268 @@
+# Validation Rules
+
+Validation integrity determines the status label. Prefer explicit `NOT RUN` over implied success.
+
+## Contents
+
+- Required Tooling
+- Power BI Lint
+- Report Storage Validation
+- PBIR Schema Validation
+- PBIR Folder Structural Validation
+- PBIR-Legacy Structural Validation
+- TMDL Validation
+- DAX Validation
+- Visual Reference Validation
+- Referential Integrity
+- BPA Rules
+- Privacy Rules
+- Layout And Accessibility Validation
+- Power BI Desktop Error Triage
+- Self-Verification Table
+
+## Required Tooling
+
+Before finalizing, detect and report:
+
+- Power BI lint script: `scripts/powerbi_lint.py`.
+- PBIR JSON schema validator: `ajv`, `jsonschema`, or equivalent.
+- Ability to load or fetch the exact `$schema` URL declared in each PBIR JSON file.
+- TMDL parser/loader: Microsoft.AnalysisServices.Tabular `TmdlSerializer`, Tabular Editor CLI, TOM/AMO, XMLA/Fabric, or equivalent.
+- DAX parse and dependency validator through TOM, Tabular Editor, XMLA, Power BI Desktop local model, Fabric semantic model tooling, or equivalent.
+- BPA engine: Tabular Editor BPA, Fabric semantic-link BPA, or explicitly implemented static rule engine.
+- Desktop/Open loader: Power BI Desktop, Fabric workspace load, XMLA endpoint, TOM loader, or equivalent.
+
+If a required external validator is unavailable:
+
+- Do not imply it passed.
+- Mark the validation as `NOT RUN`.
+- Run deterministic lint and static checks where possible.
+- Cap the status according to the SKILL.md status-label rules.
+
+## Power BI Lint
+
+Always run the bundled lint script before final response:
+
+```bash
+python scripts/powerbi_lint.py <project-or-version-root> --format json --output <validation/powerbi_lint.json>
+```
+
+The lint script must check:
+
+- Project root contains one `.pbip` file or the supplied path is a valid PBIP project root.
+- `.pbip` parses as JSON and points to an existing report folder when possible.
+- Semantic model folder exists and contains `definition.pbism`.
+- `definition.pbism` parses as JSON and has a supported `version`.
+- TMDL semantic model folder contains `definition/database.tmdl`, `definition/model.tmdl`, `definition/relationships.tmdl`, and at least one table `.tmdl` when using TMDL.
+- TMDL files do not contain known unsupported Desktop properties in unsafe contexts: relationship `cardinality:`, culture `contentType:`, or unsupported direct table-level `description:`.
+- Report folder exists and contains `definition.pbir`.
+- `definition.pbir` parses as JSON, has a supported `version`, and has a valid `datasetReference`.
+- PBIR folder format, when used, has `definition/report.json`, `definition/version.json`, and `definition/pages/pages.json`.
+- PBIR page and visual folders align with `pages.json`, `page.json`, and `visual.json` names.
+- PBIR JSON files with `$schema` declarations parse; schema validation runs separately when a schema validator is available.
+- PBIR-Legacy `report.json`, when present, has top-level `sections[]`, `visualContainers[]`, parseable stringified visual `config`, `filters`, numeric layout fields, visual types, projections, and prototype queries.
+- PBIR-Legacy top-level stringified report `config` includes `version`, `themeCollection`, `themeCollection.baseTheme`, and Desktop-compatible `resourcePackages` when targeting Desktop.
+- Visual query references resolve to the static symbol table where possible.
+- Visual bounding boxes do not overlap within a page.
+- Every visual has explicit tab order when the format exposes it.
+- Privacy scan finds no secrets, tokens, passwords, private keys, credential-bearing connection strings, or real PII patterns in generated artifacts.
+
+Any lint `ERROR` blocks `VALIDATED`. Lint `WARN` items must be surfaced in the manifest and final response.
+
+## Report Storage Validation
+
+Determine report storage from `<project>.Report/definition.pbir`:
+
+- Version `1.0`: PBIR-Legacy root `report.json` is expected.
+- Version `4.0+`: PBIR folder format is expected when `definition/` exists; PBIR-Legacy can still be present for compatibility but must be clearly labeled.
+
+For new externally edited reports, prefer PBIR folder format from a Desktop/Fabric-created template. PBIR-Legacy root `report.json` is a compatibility format and is not the preferred externally editable format.
+
+## PBIR Schema Validation
+
+- Validate every generated or modified PBIR JSON file against the exact `$schema` URL declared in that file.
+- Do not rely on a hard-coded schema repository path.
+- Cache resolved schemas into `/validation/schemas/`.
+- Record schema URLs, schema versions, cache paths, and validator versions in `BUILD_MANIFEST.md`.
+- If a file has no schema declaration, report it and validate structurally only when the format can be identified.
+- PBIR-Legacy root `report.json` does not declare a public schema; validate it structurally instead of marking it as schema-validated.
+
+## PBIR Folder Structural Validation
+
+For `<project>.Report/definition/`:
+
+- Require `definition/version.json`, `definition/report.json`, and `definition/pages/pages.json`.
+- Require every page listed in `pages.json.pageOrder` to have a matching folder and `page.json`.
+- Require every `page.json.name` to match its folder name.
+- Require every visual folder to contain `visual.json`.
+- Require every `visual.json.name` to match its folder name.
+- Require at least one page and at least one visual for generated reports unless the user explicitly requested a model-only report.
+- Treat directly authored PBIR as `DRAFT` for Desktop rendering until Desktop/Fabric/open validation passes.
+
+## PBIR-Legacy Structural Validation
+
+For root-level `<project>.Report/report.json`:
+
+- Parse `report.json` as JSON.
+- Require top-level `config`, `layoutOptimization`, `resourcePackages`, and `sections`.
+- Parse top-level `config` as JSON.
+- Require top-level parsed config to include `version`.
+- For Desktop-targeted reports, require parsed config to include `themeCollection.baseTheme`; require `resourcePackages` to include a matching theme/shared resource entry or document why Desktop has accepted the omission.
+- Require every section to include `name`, `displayName`, `width`, `height`, `filters`, `config`, and `visualContainers`.
+- Require every section `visualContainers` value to be an array.
+- Require every visual container to include numeric `x`, `y`, `z`, `width`, `height`, string `filters`, and string `config`.
+- Parse every visual container `config` string as JSON.
+- Require parsed visual config to include `name`, `layouts[0].position`, `singleVisual.visualType`, `singleVisual.projections`, and `singleVisual.prototypeQuery` for data visuals.
+- Validate `prototypeQuery.From` aliases against aliases referenced by `prototypeQuery.Select`.
+- Validate each projection `queryRef` against selected fields and against the static or parsed model symbol table.
+- Validate page/visual layout bounds and tab order from the legacy visual container layout.
+
+## TMDL Validation
+
+- Validate every generated or modified TMDL file by parsing or deserializing through TMDL/TOM-capable tooling when available.
+- Do not validate TMDL as JSON.
+- TMDL validation must catch syntax, metadata, and serialization errors.
+- Static lint must reject known unsupported emitted properties for Desktop-compatible drafts: relationship `cardinality:`, culture `contentType:`, and direct table-level `description:` unless loader support is proven.
+- Verify every partition has a Power Query M expression appropriate for the selected source mode.
+- Verify source paths/endpoints do not include secrets.
+
+## DAX Validation
+
+Every measure must:
+
+- Parse successfully when tooling exists.
+- Resolve all dependencies.
+- Avoid references to missing tables, columns, or measures.
+- Avoid name collisions with columns.
+- Use explicit measures for report visuals, not implicit aggregations.
+
+Where execution tooling is available, smoke-test non-diagnostic measures with a basic query such as:
+
+```DAX
+EVALUATE ROW("<MeasureName>", [MeasureName])
+```
+
+If execution tooling is unavailable, mark DAX execution smoke tests `NOT RUN`.
+
+## Visual Reference Validation
+
+- Build a model symbol table from a parsed semantic model when possible.
+- If no parser is available, build a static symbol table from direct-authored TMDL and label it as static.
+- Verify every visual field reference resolves to a model column, hierarchy, field parameter, calculation item, or measure where statically possible.
+- Include `queryRef`, measure names, column names, hierarchy references, calculation group references, and field parameter references.
+- Planned names and design notes do not count.
+- For PBIR-Legacy, inspect stringified visual container `config`, `singleVisual.projections`, `prototypeQuery.Select`, and `queryRef` values.
+
+## Referential Integrity
+
+- Verify all included local CSV/Excel/JSON/Parquet extracts are parseable.
+- Verify all fact foreign keys resolve to related dimensions.
+- Allow zero orphan foreign keys for `VALIDATED`.
+- Validate fact date columns fall within the date table range.
+- Write `orphan_key_report.json`, `row_counts.json`, and `date_range_report.json`.
+
+## BPA Rules
+
+Run a BPA-equivalent rule pass over the model. Each rule must evaluate to `PASS`, `WARN`, `FAIL`, `N/A`, or `INTENTIONAL_EXCEPTION`.
+
+Critical rules block `VALIDATED`:
+
+- Every measure has a format string.
+- Every numeric column has `summarizeBy` explicitly set.
+- Every fact-table key column is hidden.
+- Date table is marked.
+- No relationships have bidirectional cross-filtering without a documented exception.
+- No measure references a non-existent column, table, or measure.
+- No measure name collides with a column name.
+- No ambiguous active relationship paths.
+- No imported row-level surrogate key exists on a fact table unless documented for traceability and hidden.
+- No secrets or credentials appear in model metadata, M expressions, manifests, logs, validation files, or report files.
+
+Important rules are warnings unless strict mode is enabled:
+
+- Every measure has a description.
+- Every measure has a display folder.
+- Every user-facing business measure has at least one synonym.
+- Every dimension has at least one user-facing column not hidden.
+- Geography columns have `dataCategory` set.
+- Implicit measures are discouraged at model level.
+- Auto date/time is disabled.
+- No high-cardinality columns over 100k unique values are visible without explicit justification.
+- No fact tables expose technical IDs to report users.
+- Currency measures document currency basis.
+- Percentage measures return decimal values.
+
+## Privacy Rules
+
+Never write the following into PBIR, TMDL, Power Query M, manifests, logs, validation outputs, or sample data:
+
+- Secrets, access tokens, refresh tokens, passwords, private keys.
+- Connection strings with embedded credentials.
+- Personal identifiers not explicitly supplied for the report.
+- Real PII in sample data.
+
+For source data:
+
+- Inspect PBIR filters and slicer states for persisted data values before packaging.
+- Disclose whether real values are persisted in visual metadata.
+- Avoid saving slicer/filter states that expose sensitive values unless explicitly requested.
+- For API keys, use Power Query `ApiKeyName` to specify key names only and rely on Power BI credentials for values.
+
+## Layout And Accessibility Validation
+
+- Verify zero visual bounding-box overlaps within each page.
+- Verify every data visual has alt text when supported by the report format.
+- Verify every page has a title visual.
+- Verify every page has explicit tab order.
+- Verify sync slicer groups where cross-page filters are used.
+
+## Power BI Desktop Error Triage
+
+Map common Desktop errors to deterministic remediation:
+
+- `Unsupported property - cardinality`: remove `cardinality:` from relationship TMDL and express relationship through supported relationship metadata.
+- `Unsupported property - contentType`: remove `contentType:` from culture TMDL or omit the culture file.
+- `Unsupported property - description`: remove direct unsupported description properties and keep descriptions in manifest or supported metadata.
+- `Cannot read properties of undefined (reading 'customTheme')`: repair report theme metadata. For PBIR-Legacy, ensure top-level parsed `config.themeCollection.baseTheme` exists and `resourcePackages` has matching shared/base theme entries. For PBIR, ensure `definition/report.json` has valid `themeCollection` per schema.
+- `Cannot read properties of undefined (reading 'visualContainers')`: verify report storage mode, PBIR versus PBIR-Legacy shape, and whether Desktop can hydrate the report format. Prefer a Desktop/Fabric-created PBIR baseline.
+- Data loads but no report pages appear: verify `definition.pbir` version, `definition/` versus root `report.json`, page order, and whether Desktop is opening the intended project/version.
+
+## Self-Verification Table
+
+Before declaring success, print a markdown table answering each item with `PASS`, `FAIL`, `N/A`, or `NOT RUN`, plus a count. Refuse `VALIDATED` if any `MUST` item fails.
+
+MUST items:
+
+- Power BI lint completed with zero errors.
+- All generated or modified PBIR JSON files validate against declared schemas.
+- PBIR folder structure or PBIR-Legacy root `report.json` passes structural validation.
+- All generated or modified TMDL files parse/deserializes through TMDL tooling, or static TMDL lint passes with external parser marked `NOT RUN`.
+- Every visual `queryRef` resolves where statically checkable.
+- Zero orphan foreign keys across fact tables.
+- Date table is marked.
+- No measure references a non-existent column, table, or measure.
+- No ambiguous active relationship paths.
+- Zero Critical BPA violations.
+- No secrets or credentials are present in generated or modified files.
+- No requested visual type is missing from current schema or accepted examples.
+
+SHOULD items:
+
+- Every measure has `formatString`, description, and display folder.
+- Every user-facing business measure has synonyms.
+- Every numeric column has `summarizeBy` set.
+- Every key column is hidden.
+- Geography columns have `dataCategory` set.
+- Every data visual has alt text.
+- Every page has explicit tab order.
+- No visual bounding-box overlaps within a page.
+- Auto date/time is disabled at model level.
+- `discourageImplicitMeasures` is true.
+- DAX smoke tests executed if tooling is available.
+- Desktop/Open validation executed if tooling is available.
+
+MAY items:
+
+- Sort-by columns set where helpful.
+- Hierarchies set where natural.
+- Theme JSON exceeds 50 lines and represents a real theme, not just colors.

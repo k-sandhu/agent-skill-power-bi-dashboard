@@ -1,0 +1,4 @@
+interface:
+  display_name: "Power BI Dashboard"
+  short_description: "Build, validate, and package Power BI PBIP dashboard/report artifacts"
+  default_prompt: "Use $agent-skill-power-bi-dashboard to build or modify a Power BI PBIP dashboard/report artifact by directly authoring TMDL, PBIR, Power Query M, validation outputs, and a manifest."
