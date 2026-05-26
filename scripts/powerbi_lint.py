@@ -29,6 +29,16 @@ SECRET_PATTERNS = [
     r"SharedAccessKey\s*=",
 ]
 
+PBIR_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
+TEXT_PROJECT_SUFFIXES = {".json", ".tmdl", ".pbip", ".pbir", ".pbism", ".bim"}
+FABRIC_GIT_MAX_PATH = 250
+DESKTOP_MAX_PATH = 260
+FABRIC_GIT_MAX_FILE_SIZE = 25 * 1024 * 1024
+PBIR_SERVICE_MAX_REPORT_SIZE = 300 * 1024 * 1024
+PBIR_SERVICE_MAX_RESOURCE_FILES = 1000
+PBIR_SERVICE_MAX_PAGES = 1000
+PBIR_SERVICE_MAX_VISUALS_PER_PAGE = 1000
+
 UNSUPPORTED_TMDL_PATTERNS = [
     ("relationship cardinality", re.compile(r"^\s*cardinality\s*:", re.MULTILINE)),
     ("culture contentType", re.compile(r"^\s*contentType\s*:", re.MULTILINE)),
@@ -50,6 +60,9 @@ class LintContext:
     findings: list[Finding] = field(default_factory=list)
     metrics: dict[str, Any] = field(default_factory=dict)
     symbols: dict[str, dict[str, set[str]]] = field(default_factory=dict)
+    symbol_paths: dict[str, Path] = field(default_factory=dict)
+    query_groups: dict[str, Path] = field(default_factory=dict)
+    query_group_refs: list[tuple[str, Path, str]] = field(default_factory=list)
 
     def error(self, code: str, message: str, path: Path | str | None = None) -> None:
         self.findings.append(Finding("ERROR", code, message, str(path) if path is not None else None))
@@ -95,6 +108,13 @@ def find_project_root(path: Path) -> Path:
     if path.is_file():
         return path.parent
     return path
+
+
+def safe_read_json(path: Path) -> Any | None:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
 
 
 def find_report_dir(ctx: LintContext, pbip: dict[str, Any], pbip_path: Path) -> Path | None:
@@ -177,6 +197,7 @@ def lint_semantic_model(ctx: LintContext, semantic_dir: Path | None) -> None:
         ctx.error("missing_tmdl_tables", "TMDL tables folder has no table .tmdl files.", definition / "tables")
     for tmdl_path in sorted(definition.rglob("*.tmdl")):
         lint_tmdl_file(ctx, tmdl_path)
+    validate_query_group_refs(ctx)
     ctx.metrics["tmdl_table_files"] = len(table_files)
 
 
@@ -189,16 +210,71 @@ def lint_tmdl_file(ctx: LintContext, path: Path) -> None:
     for name, pattern in UNSUPPORTED_TMDL_PATTERNS:
         if pattern.search(text):
             ctx.error("unsupported_tmdl_property", f"Unsupported or risky Desktop TMDL property found: {name}.", path)
+    collect_query_group_metadata(ctx, text, path)
     table_match = re.search(r"^table\s+('([^']+)'|([^\s]+))", text, re.MULTILINE)
     if table_match:
         table_name = table_match.group(2) or table_match.group(3)
         table_symbols = ctx.symbols.setdefault(table_name, {"columns": set(), "measures": set()})
+        ctx.symbol_paths.setdefault(table_name, path)
         for column in re.finditer(r"^\s*column\s+('([^']+)'|([^\s]+))", text, re.MULTILINE):
             table_symbols["columns"].add(column.group(2) or column.group(3))
         for measure in re.finditer(r"^\s*measure\s+('([^']+)'|([^=]+?))\s*=", text, re.MULTILINE):
             table_symbols["measures"].add((measure.group(2) or measure.group(3)).strip())
         if "partition " not in text:
             ctx.warn("table_missing_partition", "Table TMDL does not contain a partition expression.", path)
+
+
+def collect_query_group_metadata(ctx: LintContext, text: str, path: Path) -> None:
+    current_object = ""
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        declaration = re.match(r"^(expression|partition|queryGroup)\s+(.+?)(?:\s*=\s*.*)?$", line)
+        if declaration:
+            object_type = declaration.group(1)
+            object_name = parse_tmdl_identifier(declaration.group(2))
+            if object_type == "queryGroup":
+                ctx.query_groups[object_name] = path
+                current_object = f"queryGroup {object_name}"
+            else:
+                current_object = f"{object_type} {object_name}"
+            continue
+        reference = re.match(r"^queryGroup\s*:\s*(.+)$", line)
+        if reference:
+            group_name = parse_tmdl_identifier(reference.group(1))
+            ctx.query_group_refs.append((group_name, path, current_object or "unknown object"))
+
+
+def parse_tmdl_identifier(text: str) -> str:
+    value = text.split("//", 1)[0].strip()
+    if value.startswith("'"):
+        chars = []
+        index = 1
+        while index < len(value):
+            char = value[index]
+            if char == "'":
+                if index + 1 < len(value) and value[index + 1] == "'":
+                    chars.append("'")
+                    index += 2
+                    continue
+                break
+            chars.append(char)
+            index += 1
+        return "".join(chars)
+    return value.split()[0] if value.split() else ""
+
+
+def validate_query_group_refs(ctx: LintContext) -> None:
+    for group_name, path, object_label in ctx.query_group_refs:
+        if not group_name:
+            ctx.error("tmdl_query_group_empty", f"{object_label} has an empty queryGroup reference.", path)
+        elif group_name not in ctx.query_groups:
+            ctx.error(
+                "tmdl_query_group_unresolved",
+                f"{object_label} references missing queryGroup {group_name!r}; define a matching queryGroup object or remove the queryGroup property.",
+                path,
+            )
 
 
 def lint_report(ctx: LintContext, report_dir: Path | None) -> None:
@@ -213,12 +289,63 @@ def lint_report(ctx: LintContext, report_dir: Path | None) -> None:
         ctx.warn("pbir_version_unexpected", f"definition.pbir version {version!r} is not a known project report version.", definition_pbir_path)
     semantic_dir = find_semantic_dir(ctx, report_dir, definition_pbir)
     lint_semantic_model(ctx, semantic_dir)
-    if (report_dir / "definition").exists():
+    check_measure_column_collisions(ctx)
+    has_folder_pbir = (report_dir / "definition").exists()
+    has_legacy_report = (report_dir / "report.json").exists()
+    validate_report_storage_shape(ctx, report_dir, version, has_folder_pbir, has_legacy_report)
+    if has_folder_pbir:
         lint_folder_pbir(ctx, report_dir)
-    if (report_dir / "report.json").exists():
+    if has_legacy_report:
         lint_legacy_report(ctx, report_dir / "report.json")
-    if not (report_dir / "definition").exists() and not (report_dir / "report.json").exists():
+    if not has_folder_pbir and not has_legacy_report:
         ctx.error("missing_report_definition", "Report folder contains neither PBIR definition folder nor PBIR-Legacy report.json.", report_dir)
+    lint_report_size_limits(ctx, report_dir)
+
+
+def check_measure_column_collisions(ctx: LintContext) -> None:
+    for table, values in sorted(ctx.symbols.items()):
+        collisions = sorted(values["columns"] & values["measures"])
+        if collisions:
+            ctx.error(
+                "measure_column_name_collision",
+                f"Table {table!r} has measure name(s) that collide with column name(s): {', '.join(collisions)}.",
+                ctx.symbol_paths.get(table, ctx.root),
+            )
+
+
+def validate_report_storage_shape(
+    ctx: LintContext,
+    report_dir: Path,
+    version: str,
+    has_folder_pbir: bool,
+    has_legacy_report: bool,
+) -> None:
+    definition_pbir_path = report_dir / "definition.pbir"
+    if version == "1.0":
+        if not has_legacy_report:
+            ctx.error(
+                "pbir_version_shape_mismatch",
+                "definition.pbir version 1.0 expects PBIR-Legacy root report.json with sections[].visualContainers[].",
+                definition_pbir_path,
+            )
+        if has_folder_pbir:
+            ctx.warn(
+                "pbir_legacy_version_has_folder_definition",
+                "definition.pbir version 1.0 is a PBIR-Legacy compatibility shape; definition/ may be ignored by Desktop.",
+                definition_pbir_path,
+            )
+    if version.startswith("4.") and has_folder_pbir:
+        ctx.warn(
+            "pbir_folder_requires_open_validation",
+            "PBIR folder format can be schema-valid while Desktop still fails hydration; Desktop/Fabric open validation is required for render claims.",
+            definition_pbir_path,
+        )
+    if has_folder_pbir and has_legacy_report:
+        ctx.warn(
+            "mixed_report_storage",
+            "Report folder contains both PBIR definition/ and root report.json; verify the intended storage mode before opening in Desktop.",
+            report_dir,
+        )
 
 
 def lint_folder_pbir(ctx: LintContext, report_dir: Path) -> None:
@@ -231,32 +358,150 @@ def lint_folder_pbir(ctx: LintContext, report_dir: Path) -> None:
     report_json = read_json(ctx, definition / "report.json")
     if isinstance(report_json, dict) and "$schema" not in report_json:
         ctx.warn("pbir_report_missing_schema", "PBIR report.json has no $schema declaration.", definition / "report.json")
+    if isinstance(report_json, dict):
+        lint_report_version_at_import(ctx, report_json, definition / "report.json")
+        lint_folder_report_theme_resources(ctx, report_json, definition / "report.json")
+        lint_custom_visual_declarations(ctx, report_json, definition / "report.json", report_dir)
     pages = read_json(ctx, pages_dir / "pages.json")
     page_order = pages.get("pageOrder", []) if isinstance(pages, dict) else []
     if not isinstance(page_order, list) or not page_order:
         ctx.error("pbir_empty_page_order", "PBIR pages.json pageOrder must be a non-empty array.", pages_dir / "pages.json")
         return
+    if len(page_order) > PBIR_SERVICE_MAX_PAGES:
+        ctx.error("pbir_page_limit_exceeded", "PBIR service limit is 1,000 pages per report.", pages_dir / "pages.json")
+    if isinstance(pages, dict) and isinstance(pages.get("activePageName"), str) and pages["activePageName"] not in page_order:
+        ctx.warn("pbir_active_page_invalid", "PBIR pages.json activePageName is not listed in pageOrder and may be auto-fixed by Desktop.", pages_dir / "pages.json")
     visual_count = 0
     for page_name in page_order:
+        lint_pbir_object_name(ctx, str(page_name), pages_dir / "pages.json", "PBIR pageOrder entry")
         page_dir = pages_dir / str(page_name)
         page_json_path = page_dir / "page.json"
         page = read_json(ctx, page_json_path)
         if isinstance(page, dict) and page.get("name") != page_name:
             ctx.error("pbir_page_name_mismatch", "PBIR page.json name does not match page folder/pageOrder.", page_json_path)
+        if isinstance(page, dict) and isinstance(page.get("name"), str):
+            lint_pbir_object_name(ctx, page["name"], page_json_path, "PBIR page name")
         visuals_dir = page_dir / "visuals"
         if not visuals_dir.exists():
             ctx.warn("pbir_page_no_visuals", "PBIR page has no visuals folder.", visuals_dir)
             continue
+        page_visual_count = 0
         for visual_dir in sorted(item for item in visuals_dir.iterdir() if item.is_dir()):
             visual_count += 1
+            page_visual_count += 1
+            lint_pbir_object_name(ctx, visual_dir.name, visual_dir, "PBIR visual folder")
             visual_json_path = visual_dir / "visual.json"
             visual = read_json(ctx, visual_json_path)
             if isinstance(visual, dict) and visual.get("name") != visual_dir.name:
                 ctx.error("pbir_visual_name_mismatch", "PBIR visual.json name does not match visual folder.", visual_json_path)
             if isinstance(visual, dict):
+                if isinstance(visual.get("name"), str):
+                    lint_pbir_object_name(ctx, visual["name"], visual_json_path, "PBIR visual name")
                 lint_json_query_refs(ctx, visual, visual_json_path)
+        if page_visual_count > PBIR_SERVICE_MAX_VISUALS_PER_PAGE:
+            ctx.error("pbir_visual_limit_exceeded", "PBIR service limit is 1,000 visuals per page.", page_dir)
+    lint_pbir_page_bindings(ctx, definition)
     ctx.metrics["pbir_pages"] = len(page_order)
     ctx.metrics["pbir_visuals"] = visual_count
+
+
+def lint_pbir_object_name(ctx: LintContext, name: str, path: Path, label: str) -> None:
+    if not PBIR_NAME_PATTERN.fullmatch(name):
+        ctx.error("pbir_object_name_invalid", f"{label} {name!r} must contain only letters, digits, underscores, or hyphens.", path)
+
+
+def lint_report_version_at_import(ctx: LintContext, report_json: dict[str, Any], path: Path) -> None:
+    schema = str(report_json.get("$schema", ""))
+    expected = "object" if "/report/3." in schema else "string" if "/report/1." in schema else None
+    for location, value in find_key_paths(report_json, "reportVersionAtImport"):
+        if expected == "string" and not isinstance(value, str):
+            ctx.error(
+                "pbir_report_version_at_import_not_string",
+                f"PBIR report.json {location} must be a string for the declared report schema.",
+                path,
+            )
+        elif expected == "object":
+            if not isinstance(value, dict) or not {"visual", "report", "page"}.issubset(value):
+                ctx.error(
+                    "pbir_report_version_at_import_not_object",
+                    f"PBIR report.json {location} must be an object with visual/report/page for the declared report schema.",
+                    path,
+                )
+        elif not isinstance(value, (str, dict)):
+            ctx.warn(
+                "pbir_report_version_at_import_unknown_type",
+                f"PBIR report.json {location} has type {type(value).__name__}; rely on exact declared schema validation.",
+                path,
+            )
+
+
+def find_key_paths(data: Any, key_name: str, prefix: str = "$") -> list[tuple[str, Any]]:
+    found: list[tuple[str, Any]] = []
+    if isinstance(data, dict):
+        for key, value in data.items():
+            location = f"{prefix}.{key}"
+            if key == key_name:
+                found.append((location, value))
+            found.extend(find_key_paths(value, key_name, location))
+    elif isinstance(data, list):
+        for index, value in enumerate(data):
+            found.extend(find_key_paths(value, key_name, f"{prefix}[{index}]"))
+    return found
+
+
+def lint_folder_report_theme_resources(ctx: LintContext, report_json: dict[str, Any], path: Path) -> None:
+    theme_collection = report_json.get("themeCollection")
+    if not isinstance(theme_collection, dict):
+        ctx.warn("pbir_report_missing_theme_collection", "PBIR report.json has no themeCollection; Desktop may add or repair theme metadata.", path)
+        return
+    resource_names = set()
+    for package in report_json.get("resourcePackages", []) or []:
+        if not isinstance(package, dict):
+            continue
+        for item in package.get("items", []) or []:
+            if isinstance(item, dict) and isinstance(item.get("name"), str):
+                resource_names.add(item["name"])
+    for theme_key in ("baseTheme", "customTheme"):
+        theme = theme_collection.get(theme_key)
+        if isinstance(theme, dict) and isinstance(theme.get("name"), str) and resource_names and theme["name"] not in resource_names:
+            ctx.warn("pbir_theme_resource_missing", f"PBIR {theme_key} {theme['name']!r} has no matching resourcePackages item.", path)
+
+
+def lint_custom_visual_declarations(ctx: LintContext, report_json: dict[str, Any], path: Path, report_dir: Path) -> None:
+    custom_visuals = report_json.get("publicCustomVisuals")
+    if not custom_visuals:
+        return
+    if not isinstance(custom_visuals, list) or not all(isinstance(item, str) for item in custom_visuals):
+        ctx.error("pbir_custom_visuals_invalid", "PBIR publicCustomVisuals must be an array of custom visual names.", path)
+        return
+    has_custom_visual_assets = (report_dir / "CustomVisuals").exists() or (report_dir / "StaticResources").exists()
+    if not has_custom_visual_assets:
+        ctx.warn("pbir_custom_visual_assets_missing", "Report declares publicCustomVisuals but no CustomVisuals or StaticResources folder was found.", path)
+
+
+def lint_pbir_page_bindings(ctx: LintContext, definition_dir: Path) -> None:
+    seen: dict[str, Path] = {}
+    for json_path in sorted(definition_dir.rglob("*.json")):
+        data = safe_read_json(json_path)
+        for name in find_page_binding_names(data):
+            if name in seen:
+                ctx.error("pbir_page_binding_name_duplicate", f"Duplicate pageBinding.name {name!r}; values must be unique.", json_path)
+            else:
+                seen[name] = json_path
+
+
+def find_page_binding_names(data: Any) -> list[str]:
+    names: list[str] = []
+    if isinstance(data, dict):
+        page_binding = data.get("pageBinding")
+        if isinstance(page_binding, dict) and isinstance(page_binding.get("name"), str):
+            names.append(page_binding["name"])
+        for value in data.values():
+            names.extend(find_page_binding_names(value))
+    elif isinstance(data, list):
+        for item in data:
+            names.extend(find_page_binding_names(item))
+    return names
 
 
 def lint_legacy_report(ctx: LintContext, report_path: Path) -> None:
@@ -300,6 +545,12 @@ def lint_legacy_report(ctx: LintContext, report_path: Path) -> None:
             lint_legacy_visual_container(ctx, report_path, section_index, visual_index, container)
     ctx.metrics["legacy_pages"] = len(sections)
     ctx.metrics["legacy_visuals"] = visual_count
+    if len(sections) > PBIR_SERVICE_MAX_PAGES:
+        ctx.error("legacy_page_limit_exceeded", "PBIR service limit is 1,000 pages per report.", report_path)
+    for section_index, section in enumerate(sections):
+        containers = section.get("visualContainers") if isinstance(section, dict) else None
+        if isinstance(containers, list) and len(containers) > PBIR_SERVICE_MAX_VISUALS_PER_PAGE:
+            ctx.error("legacy_visual_limit_exceeded", f"PBIR service limit is 1,000 visuals per page; section {section_index} exceeds it.", report_path)
 
 
 def lint_legacy_visual_container(ctx: LintContext, report_path: Path, section_index: int, visual_index: int, container: Any) -> None:
@@ -438,8 +689,92 @@ def privacy_scan(ctx: LintContext) -> None:
                 ctx.error("privacy_secret_pattern", f"Potential secret pattern found: {label}", path)
 
 
+def lint_project_support_files(ctx: LintContext) -> None:
+    gitignore = ctx.root / ".gitignore"
+    if not gitignore.exists():
+        ctx.warn("missing_gitignore", "Project root has no .gitignore; .pbi local files and caches may be accidentally shipped.", ctx.root)
+    else:
+        try:
+            text = gitignore.read_text(encoding="utf-8")
+            if "localSettings.json" not in text:
+                ctx.warn("gitignore_missing_local_settings", ".gitignore should exclude **/.pbi/localSettings.json.", gitignore)
+            if "cache.abf" not in text:
+                ctx.warn("gitignore_missing_cache_abf", ".gitignore should exclude **/.pbi/cache.abf.", gitignore)
+        except Exception as exc:
+            ctx.warn("gitignore_read_failed", f"Could not read .gitignore: {exc}", gitignore)
+
+    platform_ids: dict[str, Path] = {}
+    for path in sorted(ctx.root.rglob("*")):
+        if not path.is_file():
+            continue
+        if any(part == ".git" for part in path.parts):
+            continue
+        check_file_constraints(ctx, path)
+        if path.name in {"localSettings.json", "cache.abf"} and path.parent.name == ".pbi":
+            ctx.warn("local_pbi_file_present", f"{path.name} is local/user-specific and should be excluded from deliverables and source control.", path)
+        if path.name == "unappliedChanges.json" and path.parent.name == ".pbi":
+            ctx.warn("unapplied_power_query_changes", "unappliedChanges.json can overwrite externally edited Power Query expressions when applied in Desktop.", path)
+        if path.name == ".platform":
+            data = safe_read_json(path)
+            if isinstance(data, dict):
+                logical_id = data.get("config", {}).get("logicalId") if isinstance(data.get("config"), dict) else None
+                if isinstance(logical_id, str):
+                    if logical_id in platform_ids:
+                        ctx.error("duplicate_platform_logical_id", "Duplicate .platform logicalId found; Fabric Git treats matching logicalIds as the same item.", path)
+                    else:
+                        platform_ids[logical_id] = path
+            if (path.parent / "item.metadata.json").exists() or (path.parent / "item.config.json").exists():
+                ctx.error("mixed_fabric_system_files", ".platform cannot coexist with item.metadata.json or item.config.json in the same item directory.", path)
+
+
+def check_file_constraints(ctx: LintContext, path: Path) -> None:
+    absolute = str(path.resolve())
+    if len(absolute) > DESKTOP_MAX_PATH:
+        ctx.error("desktop_path_too_long", f"Path length {len(absolute)} exceeds the default Windows/Desktop limit of {DESKTOP_MAX_PATH} characters.", path)
+    elif len(absolute) > FABRIC_GIT_MAX_PATH:
+        ctx.warn("fabric_git_path_too_long", f"Path length {len(absolute)} exceeds the Fabric Git documented limit of {FABRIC_GIT_MAX_PATH} characters.", path)
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return
+    if size > FABRIC_GIT_MAX_FILE_SIZE:
+        ctx.error("fabric_git_file_too_large", "File exceeds the Fabric Git 25 MB per-file limit.", path)
+    if path.suffix.lower() in TEXT_PROJECT_SUFFIXES:
+        try:
+            if path.read_bytes().startswith(b"\xef\xbb\xbf"):
+                ctx.error("utf8_bom", "Project text files should be saved as UTF-8 without BOM.", path)
+        except OSError:
+            return
+
+
+def lint_report_size_limits(ctx: LintContext, report_dir: Path) -> None:
+    total_size = 0
+    resource_size = 0
+    resource_file_count = 0
+    for path in report_dir.rglob("*"):
+        if not path.is_file():
+            continue
+        try:
+            size = path.stat().st_size
+            total_size += size
+        except OSError:
+            continue
+        if "StaticResources" in path.parts:
+            resource_file_count += 1
+            resource_size += size
+    ctx.metrics["report_file_size_bytes"] = total_size
+    ctx.metrics["report_resource_file_size_bytes"] = resource_size
+    if total_size > PBIR_SERVICE_MAX_REPORT_SIZE:
+        ctx.error("pbir_report_size_limit_exceeded", "PBIR service limit is 300 MB for all report files.", report_dir)
+    if resource_size > PBIR_SERVICE_MAX_REPORT_SIZE:
+        ctx.error("pbir_resource_size_limit_exceeded", "PBIR service limit is 300 MB for all resource package files.", report_dir)
+    if resource_file_count > PBIR_SERVICE_MAX_RESOURCE_FILES:
+        ctx.error("pbir_resource_file_limit_exceeded", "PBIR service limit is 1,000 resource package files per report.", report_dir)
+
+
 def lint_project(root: Path) -> dict[str, Any]:
     ctx = LintContext(root=find_project_root(root))
+    lint_project_support_files(ctx)
     pbip_path, report_dir, _pbip = lint_pbip(ctx)
     if report_dir is not None:
         definition_pbir_path = report_dir / "definition.pbir"

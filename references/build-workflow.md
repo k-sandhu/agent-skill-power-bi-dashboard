@@ -33,6 +33,7 @@ Actions:
 - Ask for data source mode when not explicit: mock data, existing local file/folder, web/API source, database/source connector, or existing PBIP/model/report.
 - Ask for a source path, folder path, endpoint, or existing project path when needed.
 - State assumptions where the prompt is ambiguous.
+- Choose output root with short paths when the target is Desktop or Fabric Git; avoid direct OneDrive/SharePoint Desktop save targets unless the user accepts sync risk.
 - Choose report format:
   - Prefer PBIR folder format when using an existing Desktop/Fabric-created PBIR project or template.
   - Use PBIR-Legacy only for repair/compatibility work or explicitly accepted draft work.
@@ -62,6 +63,7 @@ Actions:
 - Compute row counts, date ranges, null rates, distinct counts, and FK resolution per table when data is available locally.
 - Validate parseability for local CSV/Excel/JSON/Parquet extracts where practical.
 - Validate all fact date columns are covered by the date table range.
+- For multiple-source queries, identify privacy levels and flag cross-boundary merges that could trigger Power Query firewall prompts.
 - Refuse to proceed if any orphan foreign key exists unless the user accepts a draft and the issue is documented.
 - Write `data_profile.json`, `orphan_key_report.json`, `row_counts.json`, and `date_range_report.json` when applicable.
 
@@ -85,7 +87,10 @@ Actions:
 - Document any bidirectional filtering exception.
 - Define natural hierarchies on dimensions.
 - Define explicit DAX measures with format strings, display folders, descriptions, and synonyms documented in manifest or metadata where supported.
+- Reject measure names that collide with column names in the same table before report authoring.
+- Use shared named expressions and query groups only when needed. If generated TMDL uses `queryGroup:` on an expression or partition, emit the referenced `queryGroup` object too.
 - Add calculation groups only when required for time intelligence or reusable metric logic.
+- For composite, Direct Lake, or synced semantic objects, preserve Desktop/Fabric-generated synchronization metadata such as `changedProperties` and `PBI_RemovedChildren`.
 - Mark the date table.
 - Apply model defaults from `model-report-rules.md`.
 
@@ -102,7 +107,7 @@ Entry: TMDL authored.
 Actions:
 
 - Run TMDL parse/deserialization validation when tooling exists.
-- Run static TMDL lint for required files, unsupported Desktop properties, and relationship/date-table metadata.
+- Run static TMDL lint for required files, unsupported Desktop properties, unresolved query group references, and relationship/date-table metadata.
 - Validate referential integrity across relationships.
 - Construct the model symbol table from parsed model where possible, otherwise from direct-authored TMDL files with a draft caveat.
 - Check every DAX measure for parse/dependency errors where tooling exists; otherwise run static dependency checks.
@@ -128,6 +133,7 @@ Actions:
 - For PBIR folder format:
   - Load exact `$schema` URLs from generated or existing files.
   - Preserve all unknown-but-valid files.
+  - Preserve existing page, visual, bookmark, and binding object names unless intentionally copying or creating new objects.
   - Write one file per report/page/visual per PBIR convention.
   - Use Desktop/Fabric-generated object names and visual type examples when possible.
 - For PBIR-Legacy:
@@ -137,6 +143,8 @@ Actions:
   - Ensure each visual container has stringified `config`, `filters`, `x`, `y`, `z`, `width`, and `height`.
 - Define a layout grid: page sizes, gutters, row heights, column widths, spacing rules.
 - Choose visual types from data shape.
+- Avoid custom visuals unless explicitly requested; if used, include matching assets and document licensing/tenant risk.
+- When copying pages, visuals, bookmarks, drillthrough, or tooltip metadata, validate copied references and unique `pageBinding.name` values.
 - Add alt text to every data visual when the format supports it.
 - Set tab order explicitly per page.
 - Set sync slicer groups for cross-page filters where appropriate.
@@ -154,6 +162,8 @@ Actions:
 
 - Run `scripts/powerbi_lint.py <project-or-version-root> --format json`.
 - Validate schema for each PBIR JSON file.
+- Verify PBIR schema-constrained metadata types, including schema-version-specific `definition/report.json` `reportVersionAtImport`.
+- Verify PBIR object names, `activePageName`, `pageBinding.name` uniqueness, bookmark references, custom visual assets, service size limits, UTF-8 without BOM, `.pbi` exclusions, and Fabric Git constraints when applicable.
 - Validate PBIR-Legacy structure when root-level `report.json` is used.
 - Verify every `queryRef` resolves to the semantic model symbol table where statically possible.
 - Verify no visual bounding boxes overlap within a page.
@@ -205,6 +215,7 @@ Exit gate:
 
 - Output folder or edited project exists.
 - Manifest created or updated.
+- Packaged artifacts exclude local cache/settings files and do not place auxiliary validation files inside Fabric item folders.
 - Final status label is `DRAFT`, `VALIDATED`, or `DESKTOP_VERIFIED`.
 
 ## Escalation Triggers
@@ -215,8 +226,16 @@ Stop and surface options when:
 - The data source choice is missing and cannot be safely defaulted.
 - Required source path, endpoint, or connection details are missing.
 - The source requires credentials or secrets that cannot be safely stubbed.
+- The source combines multiple privacy zones and the user has not accepted the privacy/gateway implications.
 - Data has a structural issue that cannot be resolved mechanically, such as no plausible fact date column for requested time intelligence.
 - A requested visual type is absent from current Microsoft schemas or available Desktop/Fabric-generated examples.
+- PBIR schema validation fails on a known typed property such as `reportVersionAtImport`; fix the file to match the exact declared schema before continuing.
+- A semantic model loader rejects a measure because a column with the same name exists; rename the measure and update every dependent DAX expression and report field reference.
+- A semantic model loader reports `Property QueryGroup of object "expression <name>" refers to an object which cannot be found`; either define the missing `queryGroup` object or remove the `queryGroup:` property from generated expressions/partitions.
+- PBIR page/visual folders are renamed, copied, or generated with invalid names; restore compliant names and matching JSON `name` fields.
+- Copied PBIR pages/bookmarks/drillthrough/page tooltip metadata contain duplicate `pageBinding.name` or references to missing visuals.
+- Fabric Git target would exceed path/file-size/depth limits, duplicate logical IDs, or mix `.platform` with legacy system files.
+- `.pbi/unappliedChanges.json` exists and would overwrite externally edited Power Query expressions.
 - The user requests direct authoring of PBIR from scratch without a Desktop/Fabric-created baseline and wants Desktop render assurance.
 - Power BI Desktop throws `Cannot read properties of undefined (reading 'visualContainers')`; verify report storage mode and use a Desktop/Fabric PBIR template or PBIR-Legacy compatibility repair.
 - Power BI Desktop throws `Cannot read properties of undefined (reading 'customTheme')`; add or repair report theme metadata and resource package entries.

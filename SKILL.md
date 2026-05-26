@@ -42,6 +42,7 @@ Treat these as hard rules:
 - Never claim `VALIDATED` unless every required deterministic validator passes and every unavailable external validator is explicitly marked `NOT RUN`.
 - Never claim `DESKTOP_VERIFIED` unless Power BI Desktop, Fabric, XMLA/TOM tooling, or another supported loader accepts the artifact and at least one report page and visual renders.
 - Never guess report visual type strings. For PBIR, use visual types present in current Microsoft schemas or Desktop/Fabric-generated examples. For PBIR-Legacy, use only known native visual type strings from Desktop-generated examples or proven fixtures and record that public schemas do not enumerate them.
+- Never copy PBIR metadata shapes across schema versions. Validate each generated or modified file against its own `$schema`, including version-sensitive fields such as `reportVersionAtImport`.
 - Never validate TMDL as JSON. Validate TMDL through a TOM/TMDL-capable parser or loader when available, and run static lint checks when unavailable.
 - Preserve unknown-but-valid report files when editing existing projects.
 - Prefer normal tracked edits when the workspace is under version control. If there is no VCS or the user wants snapshots, confirm or state the versioning plan and write to `vN` folders.
@@ -99,6 +100,7 @@ Before building, detect and record:
 - Ability to load or fetch each exact declared `$schema` URL for project, semantic model, and PBIR files.
 - PBIR structural validator for folder-based report files.
 - PBIR-Legacy structural validator for root-level `report.json` when present.
+- Project hygiene checks: UTF-8 without BOM, path and file-size limits, `.pbi` cache/settings exclusions, PBIR object naming, `pageBinding.name` uniqueness, active page, bookmark references, custom visual assets, and Fabric `.platform` consistency.
 - TMDL-capable tooling: Microsoft.AnalysisServices.Tabular `TmdlSerializer`, Tabular Editor CLI, TOM/AMO, XMLA/Fabric, or equivalent.
 - DAX parse and dependency validation through TOM, Tabular Editor, XMLA, Power BI Desktop local model, Fabric tooling, or equivalent.
 - BPA engine: Tabular Editor BPA, Fabric semantic-link BPA, or explicitly implemented static rule engine.

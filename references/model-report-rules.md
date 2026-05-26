@@ -73,6 +73,8 @@ in
 
 For API keys, use `ApiKeyName` for the parameter name only. Credential values belong in Power BI credential storage, not in files.
 
+For multiple-source queries, document expected privacy levels and avoid merges that require data to cross private/organizational/public boundaries. Do not depend on "ignore privacy levels" because that setting is not honored for published semantic models.
+
 ## Model Symbol Table
 
 After TMDL validation, construct a symbol table. Include:
@@ -105,6 +107,16 @@ Do not emit these properties in incompatible contexts:
 - Direct table-level `description:` or other descriptive metadata unless loader validation accepts it
 
 Keep rich business descriptions, synonyms, and authoring notes in the manifest or supported metadata when Desktop rejects direct TMDL metadata.
+
+Do not externally mutate automatic date tables. If creating datetime columns outside Desktop, create and mark an explicit date table because Desktop does not automatically generate local date tables from external edits.
+
+For composite models, Direct Lake models, or synced objects, preserve required Power BI synchronization markers such as `changedProperties` and `PBI_RemovedChildren` when intentionally customizing or removing synced metadata. Prefer Desktop/Fabric-generated baselines for these model types.
+
+Named expressions and query groups:
+
+- Use root-level `expressions.tmdl` only when shared/named Power Query expressions are needed.
+- If an expression or partition includes `queryGroup: <name>`, also emit a matching root-level `queryGroup <name>` object. Power BI Desktop May 2026 rejects a project when `expression DataFolder` or similar references a missing query group.
+- Omit `queryGroup:` properties entirely for simple generated reports unless a Desktop/Fabric-created baseline already uses query groups.
 
 Numeric columns:
 
@@ -167,6 +179,7 @@ Date range:
 Every non-diagnostic measure should:
 
 - Have a business definition, display folder, and explicit format string.
+- Use a name that does not collide with any column name in the same table. Prefer specific names such as `Order Count`, `Sales Amount`, or `Margin %` over reusing source column names.
 - Avoid unnecessary iterator functions over large fact tables.
 - Avoid hardcoded business constants unless documented.
 
@@ -258,11 +271,17 @@ Requirements:
 
 - `definition.pbir` uses version `4.0+`.
 - Load exact schemas declared by generated or modified files.
+- Keep schema-typed report metadata exact. If `definition/report.json` contains `reportVersionAtImport`, follow the declared report schema: older report schema examples use a string such as `"5.55"`, while newer report schema examples can use an object with `visual`, `report`, and `page`.
 - Write one file per page and visual per PBIR convention.
 - Ensure page names in `pages.json` exactly match page folders and `page.json.name`.
 - Ensure visual folder names exactly match `visual.json.name`.
+- Use only PBIR-compliant page and visual folder names: letters, digits, underscores, and hyphens.
+- Preserve existing object names when editing Desktop/Fabric-created reports; do not normalize old names for aesthetics because existing references may depend on them.
+- Ensure copied pages have unique `pageBinding.name` values and copied bookmarks only reference pages and visuals that also exist in the target report.
+- Treat `pages.json.activePageName` as a real page reference; an invalid value may be auto-fixed by Desktop and then saved over the authored metadata.
 - Use Desktop/Fabric-generated object names and examples when possible.
-- Do not claim Desktop render compatibility until Desktop/Fabric/open validation passes.
+- Do not claim Desktop render compatibility until Desktop/Fabric/open validation passes. Power BI Desktop May 2026 has been observed failing to hydrate at least one directly authored PBIR folder report and looking for legacy `visualContainers`.
+- Avoid custom visuals unless the user requests them and the package/source is known. If `publicCustomVisuals` is used, include matching assets and document tenant/licensing/governance risk.
 
 ## PBIR-Legacy Compatibility Rules
 
@@ -292,6 +311,16 @@ Avoid:
 - Treating helper scripts as the dashboard definition.
 - Creating PBIR folder reports from scratch and claiming Desktop render compatibility without a Desktop/Fabric baseline and render validation.
 - Treating PBIR schema validation as evidence that Power BI Desktop will hydrate pages or visuals.
+- Serializing schema-constrained report fields from memory instead of validating their exact type, such as writing `reportVersionAtImport` as an object.
+- Creating measures with the same name as source columns.
+- Renaming PBIR page or visual folders without updating every matching JSON `name` field and reference.
+- Copying PBIR pages, visuals, bookmarks, drillthrough, or tooltip metadata without checking page/visual references and `pageBinding.name` uniqueness.
+- Treating `activePageName` auto-repair by Desktop as a clean validation pass.
+- Leaving `.pbi/cache.abf`, `.pbi/localSettings.json`, or stale `.pbi/unappliedChanges.json` in a packaged artifact.
+- Emitting `queryGroup:` on expressions or partitions without declaring the referenced `queryGroup` object.
+- Relying on automatic date/time generated tables or external edits to automatic date tables.
+- Ignoring Fabric Git `.platform` logical IDs, path limits, file-size limits, or system-file mode.
+- Adding auxiliary notes, validation files, or scripts inside Fabric item folders that Fabric Commit to Git may delete.
 - Editing unsupported project files outside Desktop, such as legacy `report.json`, without a compatibility warning.
 - Format strings that scale values with `,,` or `,,,`.
 - Snowflaked dimensions when denormalized dimensions are better for VertiPaq and usability.

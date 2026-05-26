@@ -38,6 +38,8 @@ Expected standalone deliverable:
       database.tmdl
       model.tmdl
       relationships.tmdl
+      expressions.tmdl              # optional; include only for shared/named expressions
+      queryGroups.tmdl              # optional; include only when queryGroup references are used
       tables/
         <TableName>.tmdl
       cultures/
@@ -98,6 +100,16 @@ Expected standalone deliverable:
 
 Optional folders/files may be omitted only when not applicable, but the manifest must explain omissions that affect review.
 
+If `expressions.tmdl` or partition metadata contains `queryGroup:` properties, the deliverable must also declare matching `queryGroup` objects or omit the `queryGroup:` properties. Do not leave named expressions pointing at missing query groups.
+
+Never package local/user/cache files as deliverables:
+
+- `<project>.SemanticModel/.pbi/localSettings.json`
+- `<project>.SemanticModel/.pbi/cache.abf`
+- `<project>.Report/.pbi/localSettings.json`
+
+Surface `<project>.SemanticModel/.pbi/unappliedChanges.json` if it exists; do not ignore it because applying it in Desktop can overwrite externally edited Power Query expressions.
+
 ## Data Source Contract
 
 Record the selected source mode in the manifest:
@@ -142,6 +154,9 @@ Rules:
 
 - `definition.pbir` uses version `4.0+`.
 - Validate every generated or modified PBIR JSON file against its declared `$schema`.
+- Validate schema-version-specific typed fields such as `themeCollection.*.reportVersionAtImport`.
+- Validate PBIR naming conventions, `pages.json.activePageName`, unique `pageBinding.name` values, bookmark references, and custom visual/resource package references.
+- Keep report files under PBIR service limits: 1,000 pages, 1,000 visuals per page, 1,000 resource package files, 300 MB resource packages, and 300 MB report files.
 - Preserve unknown-but-valid files unless the requested change requires editing or removing them.
 - Do not claim Desktop render compatibility without successful Desktop/Fabric/open validation.
 
@@ -189,6 +204,7 @@ Source:
 - source path/endpoint classification with no secrets
 - Power Query functions used
 - credential/privacy prompts expected on first open
+- privacy level assumptions and cross-source merge risk
 
 Assumptions:
 
@@ -225,6 +241,7 @@ Model:
 - table count
 - relationship count
 - measure count
+- named expression count and query group count, if used
 - calculation group count
 - high-cardinality visible columns
 - estimated size
@@ -235,6 +252,8 @@ Report:
 - visual count by page
 - slicer sync groups
 - visual types used
+- custom visuals and required assets/licensing, if any
+- PBIR naming, page binding, bookmark, and active page validation notes
 - accessibility notes
 - report storage validation notes
 
@@ -257,6 +276,7 @@ Known limitations:
 - warnings
 - assumptions requiring review
 - expected first-open prompts in Power BI Desktop
+- Fabric Git constraints and `.platform` logicalId handling, if targeting Fabric Git
 - user actions needed
 
 Next steps:

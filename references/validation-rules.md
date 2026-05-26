@@ -55,13 +55,20 @@ The lint script must check:
 - `definition.pbism` parses as JSON and has a supported `version`.
 - TMDL semantic model folder contains `definition/database.tmdl`, `definition/model.tmdl`, `definition/relationships.tmdl`, and at least one table `.tmdl` when using TMDL.
 - TMDL files do not contain known unsupported Desktop properties in unsafe contexts: relationship `cardinality:`, culture `contentType:`, or unsupported direct table-level `description:`.
+- TMDL `queryGroup:` references on generated expressions or partitions resolve to a declared `queryGroup` object when query groups are emitted.
+- Project text files are UTF-8 without BOM; generated file paths stay below Desktop/Fabric path limits.
+- `.gitignore` excludes `.pbi/localSettings.json` and `.pbi/cache.abf`; `.pbi/unappliedChanges.json` is surfaced when present.
 - Report folder exists and contains `definition.pbir`.
 - `definition.pbir` parses as JSON, has a supported `version`, and has a valid `datasetReference`.
 - PBIR folder format, when used, has `definition/report.json`, `definition/version.json`, and `definition/pages/pages.json`.
 - PBIR page and visual folders align with `pages.json`, `page.json`, and `visual.json` names.
 - PBIR JSON files with `$schema` declarations parse; schema validation runs separately when a schema validator is available.
+- PBIR `definition/report.json` `reportVersionAtImport` shape matches the declared report schema version.
 - PBIR-Legacy `report.json`, when present, has top-level `sections[]`, `visualContainers[]`, parseable stringified visual `config`, `filters`, numeric layout fields, visual types, projections, and prototype queries.
 - PBIR-Legacy top-level stringified report `config` includes `version`, `themeCollection`, `themeCollection.baseTheme`, and Desktop-compatible `resourcePackages` when targeting Desktop.
+- PBIR page, visual, and pageBinding names comply with PBIR naming and uniqueness rules.
+- PBIR service size limits are not exceeded: 1,000 pages, 1,000 visuals per page, 1,000 resource package files, 300 MB resource packages, and 300 MB report files.
+- Fabric Git limits are not exceeded when targeting Fabric Git: 250-character paths, 25 MB files, and one system-file mode per item (`.platform` or legacy pair, not both).
 - Visual query references resolve to the static symbol table where possible.
 - Visual bounding boxes do not overlap within a page.
 - Every visual has explicit tab order when the format exposes it.
@@ -75,6 +82,8 @@ Determine report storage from `<project>.Report/definition.pbir`:
 
 - Version `1.0`: PBIR-Legacy root `report.json` is expected.
 - Version `4.0+`: PBIR folder format is expected when `definition/` exists; PBIR-Legacy can still be present for compatibility but must be clearly labeled.
+- Treat version `1.0` with only `definition/` PBIR folder files as a blocking storage mismatch because Desktop expects root `report.json` with `sections[].visualContainers[]`.
+- Treat a report folder that contains both `definition/` and root `report.json` as mixed storage; warn and verify which files Desktop is intended to load.
 
 For new externally edited reports, prefer PBIR folder format from a Desktop/Fabric-created template. PBIR-Legacy root `report.json` is a compatibility format and is not the preferred externally editable format.
 
@@ -86,6 +95,8 @@ For new externally edited reports, prefer PBIR folder format from a Desktop/Fabr
 - Record schema URLs, schema versions, cache paths, and validator versions in `BUILD_MANIFEST.md`.
 - If a file has no schema declaration, report it and validate structurally only when the format can be identified.
 - PBIR-Legacy root `report.json` does not declare a public schema; validate it structurally instead of marking it as schema-validated.
+- If PBIR `definition/report.json` includes `reportVersionAtImport`, validate against the exact declared report schema. Report schema `1.0.0` examples use a string such as `"5.55"`; report schema `3.1.0` examples use an object with `visual`, `report`, and `page`.
+- Treat Python `jsonschema.RefResolver` deprecation messages as tooling warnings, not artifact failures. Prefer a current resolver such as `referencing` when updating schema validation tooling.
 
 ## PBIR Folder Structural Validation
 
@@ -93,9 +104,13 @@ For `<project>.Report/definition/`:
 
 - Require `definition/version.json`, `definition/report.json`, and `definition/pages/pages.json`.
 - Require every page listed in `pages.json.pageOrder` to have a matching folder and `page.json`.
+- Warn when `pages.json.activePageName` is not listed in `pageOrder`; Desktop can auto-fix this and saving afterward may overwrite the authored value.
 - Require every `page.json.name` to match its folder name.
 - Require every visual folder to contain `visual.json`.
 - Require every `visual.json.name` to match its folder name.
+- Require generated page and visual names to contain only letters, digits, underscores, or hyphens.
+- Require `pageBinding.name` values to be unique across copied pages, drillthrough, and page tooltip metadata.
+- Validate bookmark files against existing page and visual names when bookmarks are generated or copied. Invalid copied bookmark state can be deleted by Desktop on save.
 - Require at least one page and at least one visual for generated reports unless the user explicitly requested a model-only report.
 - Treat directly authored PBIR as `DRAFT` for Desktop rendering until Desktop/Fabric/open validation passes.
 
@@ -123,8 +138,11 @@ For root-level `<project>.Report/report.json`:
 - Do not validate TMDL as JSON.
 - TMDL validation must catch syntax, metadata, and serialization errors.
 - Static lint must reject known unsupported emitted properties for Desktop-compatible drafts: relationship `cardinality:`, culture `contentType:`, and direct table-level `description:` unless loader support is proven.
+- Static lint must reject unresolved TMDL `queryGroup:` references when generated TMDL includes named expressions or partitions assigned to query groups. This applies to direct-authored PBIP/TMDL semantic models; do not generalize it to unrelated `.pbix` generation paths.
 - Verify every partition has a Power Query M expression appropriate for the selected source mode.
 - Verify source paths/endpoints do not include secrets.
+- Warn when `.pbi/unappliedChanges.json` exists in the semantic model folder; applying it in Desktop can overwrite externally edited Power Query expressions.
+- Warn when `.pbi/cache.abf` exists in a deliverable; Desktop can load cached data and overwrite model definition metadata.
 
 ## DAX Validation
 
@@ -133,7 +151,7 @@ Every measure must:
 - Parse successfully when tooling exists.
 - Resolve all dependencies.
 - Avoid references to missing tables, columns, or measures.
-- Avoid name collisions with columns.
+- Avoid name collisions with columns in the same table. For example, do not create both `FactSales[Orders]` and measure `[Orders]`; rename the measure to a business-specific label such as `[Order Count]`.
 - Use explicit measures for report visuals, not implicit aggregations.
 
 Where execution tooling is available, smoke-test non-diagnostic measures with a basic query such as:
@@ -207,6 +225,18 @@ For source data:
 - Disclose whether real values are persisted in visual metadata.
 - Avoid saving slicer/filter states that expose sensitive values unless explicitly requested.
 - For API keys, use Power Query `ApiKeyName` to specify key names only and rely on Power BI credentials for values.
+- For multiple-source Power Query builds, document expected privacy levels and flag merges across private/organizational/public boundaries. Do not rely on "ignore privacy levels" for a published semantic model.
+
+## Project And Fabric Rules
+
+- Save PBIP/PBIR/TMDL/JSON project files as UTF-8 without BOM.
+- Keep generated project paths short. Warn above 250 characters for Fabric Git and fail above the default 260-character Windows/Desktop limit.
+- Avoid OneDrive/SharePoint as the direct Desktop save target. If a synced folder is unavoidable, document sync risk and do not treat sync success as Desktop validation.
+- Do not edit unsupported preview files unless explicitly repairing them: report `.pbi/localSettings.json`, `mobileState.json`, `semanticModelDiagramLayout.json`, semantic model `diagramLayout.json`, `.pbi/cache.abf`, or `.pbi/localSettings.json`.
+- Exclude `.pbi/cache.abf` and `.pbi/localSettings.json` from deliverables and source control. Surface `.pbi/unappliedChanges.json` as a risk item.
+- When targeting Fabric Git, preserve `.platform.config.logicalId` for existing items; generate a unique logicalId only when intentionally creating a copied/new item.
+- Do not place `.platform` beside `item.metadata.json` or `item.config.json` in the same item folder.
+- Do not place auxiliary files inside Fabric item folders when expecting Fabric Commit to Git to preserve them; Fabric can delete files that are not part of the item definition.
 
 ## Layout And Accessibility Validation
 
@@ -223,8 +253,16 @@ Map common Desktop errors to deterministic remediation:
 - `Unsupported property - cardinality`: remove `cardinality:` from relationship TMDL and express relationship through supported relationship metadata.
 - `Unsupported property - contentType`: remove `contentType:` from culture TMDL or omit the culture file.
 - `Unsupported property - description`: remove direct unsupported description properties and keep descriptions in manifest or supported metadata.
+- `Property QueryGroup of object "expression <name>" refers to an object which cannot be found`: a generated named expression or partition has `queryGroup: <group>` but no matching `queryGroup <group>` object exists in the TMDL project. Define the missing query group or omit the `queryGroup:` property for compatibility.
+- `reportVersionAtImport` schema type error: change PBIR `definition/report.json` so `reportVersionAtImport` matches the declared schema, or regenerate the file from a matching Desktop/Fabric baseline.
+- `reportVersionAtImport` schema drift between examples: follow the exact `$schema` in `definition/report.json`; do not copy a schema `3.1.0` theme object into a schema `1.0.0` file.
+- `The '<name>' measure cannot be created because a column with the same name already exists`: rename the measure, update dependent measures, and update visual `queryRef` values.
+- Page or visual disappears after folder rename: restore a PBIR-compliant name and exact folder/JSON identity alignment.
+- `Values for the 'pageBinding.name' property must be unique`: assign a unique pageBinding name when copying pages, drillthrough, or page tooltip metadata.
+- Bookmarks lose state after copying: ensure copied bookmark references point to copied pages and visuals; otherwise Desktop can remove invalid bookmark state.
+- Power Query privacy prompt or firewall error: set source privacy levels, avoid unsafe cross-boundary merges, and do not rely on ignored privacy levels for service semantic models.
 - `Cannot read properties of undefined (reading 'customTheme')`: repair report theme metadata. For PBIR-Legacy, ensure top-level parsed `config.themeCollection.baseTheme` exists and `resourcePackages` has matching shared/base theme entries. For PBIR, ensure `definition/report.json` has valid `themeCollection` per schema.
-- `Cannot read properties of undefined (reading 'visualContainers')`: verify report storage mode, PBIR versus PBIR-Legacy shape, and whether Desktop can hydrate the report format. Prefer a Desktop/Fabric-created PBIR baseline.
+- `Cannot read properties of undefined (reading 'visualContainers')`: verify report storage mode, PBIR versus PBIR-Legacy shape, and whether Desktop can hydrate the report format. A directly authored PBIR folder report with `definition.pbir` version `4.0` can still fail Desktop hydration; use a Desktop/Fabric-created PBIR baseline or PBIR-Legacy compatibility repair when the target Desktop version requires it.
 - Data loads but no report pages appear: verify `definition.pbir` version, `definition/` versus root `report.json`, page order, and whether Desktop is opening the intended project/version.
 
 ## Self-Verification Table
@@ -234,9 +272,14 @@ Before declaring success, print a markdown table answering each item with `PASS`
 MUST items:
 
 - Power BI lint completed with zero errors.
+- Project files are UTF-8 without BOM and generated paths are under Desktop/Fabric limits.
+- `.pbi/cache.abf` and `.pbi/localSettings.json` are excluded from deliverables/source control.
 - All generated or modified PBIR JSON files validate against declared schemas.
 - PBIR folder structure or PBIR-Legacy root `report.json` passes structural validation.
+- PBIR `reportVersionAtImport` shape matches the declared schema when present.
+- PBIR page/visual names and `pageBinding.name` values are valid and unique.
 - All generated or modified TMDL files parse/deserializes through TMDL tooling, or static TMDL lint passes with external parser marked `NOT RUN`.
+- All generated TMDL `queryGroup:` references resolve to declared query groups when query groups are used.
 - Every visual `queryRef` resolves where statically checkable.
 - Zero orphan foreign keys across fact tables.
 - Date table is marked.
