@@ -87,7 +87,7 @@ Actions:
 - Document any bidirectional filtering exception.
 - Define natural hierarchies on dimensions.
 - Define explicit DAX measures with format strings, display folders, descriptions, and synonyms documented in manifest or metadata where supported.
-- Reject measure names that collide with column names in the same table before report authoring.
+- Reject measure names that collide with any model column name before report authoring.
 - Use shared named expressions and query groups only when needed. If generated TMDL uses `queryGroup:` on an expression or partition, emit the referenced `queryGroup` object too.
 - Add calculation groups only when required for time intelligence or reusable metric logic.
 - For composite, Direct Lake, or synced semantic objects, preserve Desktop/Fabric-generated synchronization metadata such as `changedProperties` and `PBI_RemovedChildren`.
@@ -111,6 +111,7 @@ Actions:
 - Validate referential integrity across relationships.
 - Construct the model symbol table from parsed model where possible, otherwise from direct-authored TMDL files with a draft caveat.
 - Check every DAX measure for parse/dependency errors where tooling exists; otherwise run static dependency checks.
+- Check every measure name against all model column names case-insensitively and reject collisions.
 - Run DAX smoke tests where execution tooling is available.
 - Run BPA rules.
 - Print model metrics: table count, relationship count, measure count, visible column count, hidden column count, estimated size, high-cardinality visible columns.
@@ -120,6 +121,7 @@ Exit gate:
 
 - Zero TMDL errors from available tooling or static lint.
 - Zero DAX dependency errors.
+- Zero measure/column name collisions.
 - Zero Critical BPA violations.
 - Important and Recommended BPA warnings recorded in the manifest.
 
@@ -230,14 +232,14 @@ Stop and surface options when:
 - Data has a structural issue that cannot be resolved mechanically, such as no plausible fact date column for requested time intelligence.
 - A requested visual type is absent from current Microsoft schemas or available Desktop/Fabric-generated examples.
 - PBIR schema validation fails on a known typed property such as `reportVersionAtImport`; fix the file to match the exact declared schema before continuing.
-- A semantic model loader rejects a measure because a column with the same name exists; rename the measure and update every dependent DAX expression and report field reference.
+- A semantic model loader rejects a measure because a column with the same name exists (`PFE_XL_MEASURE_COLUMN_ALREADY_EXIST`); rename the measure and update every dependent DAX expression and report field reference.
 - A semantic model loader reports `Property QueryGroup of object "expression <name>" refers to an object which cannot be found`; either define the missing `queryGroup` object or remove the `queryGroup:` property from generated expressions/partitions.
 - PBIR page/visual folders are renamed, copied, or generated with invalid names; restore compliant names and matching JSON `name` fields.
 - Copied PBIR pages/bookmarks/drillthrough/page tooltip metadata contain duplicate `pageBinding.name` or references to missing visuals.
 - Fabric Git target would exceed path/file-size/depth limits, duplicate logical IDs, or mix `.platform` with legacy system files.
 - `.pbi/unappliedChanges.json` exists and would overwrite externally edited Power Query expressions.
 - The user requests direct authoring of PBIR from scratch without a Desktop/Fabric-created baseline and wants Desktop render assurance.
-- Power BI Desktop throws `Cannot read properties of undefined (reading 'visualContainers')`; verify report storage mode and use a Desktop/Fabric PBIR template or PBIR-Legacy compatibility repair.
+- Power BI Desktop throws `Cannot read properties of undefined (reading 'visualContainers')`; verify report storage mode and use a Desktop/Fabric PBIR template or PBIR-Legacy compatibility repair with `definition.pbir` version `1.0` and root `report.json`.
 - Power BI Desktop throws `Cannot read properties of undefined (reading 'customTheme')`; add or repair report theme metadata and resource package entries.
 - Estimated model size exceeds the capacity memory limit.
 - A `MUST` rule cannot be satisfied.

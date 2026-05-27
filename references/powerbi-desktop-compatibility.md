@@ -27,7 +27,7 @@ Recheck `references/microsoft-docs.md` before relying on these defaults for a ne
 
 Observed compatibility caution:
 
-- Power BI Desktop May 2026 has been observed failing to hydrate at least one directly authored PBIR folder report with `definition.pbir` version `4.0`, even after semantic model load, by looking for legacy `sections[].visualContainers[]`. Treat directly authored PBIR folder reports as Desktop-render-risk until a Desktop/Fabric-created PBIR baseline or open validation proves pages and visuals render.
+- Power BI Desktop May 2026 has been observed failing to hydrate at least one directly authored PBIR folder report with `definition.pbir` version `4.0`, even after semantic model load, by looking for legacy `sections[].visualContainers[]`. Direct-authored PBIR folder metadata can pass schema/static lint and still fail Desktop render. Treat directly authored PBIR folder reports as Desktop-render-risk until a Desktop/Fabric-created PBIR baseline or open validation proves pages and visuals render.
 
 ## Format Selection
 
@@ -193,9 +193,9 @@ For local Desktop drafts, emit a conservative TMDL subset:
 | `Unsupported property - contentType` | Culture TMDL includes unsupported property | Remove `contentType:` or omit culture file |
 | `Unsupported property - description` | TMDL description emitted in unsupported context | Remove direct unsupported description properties |
 | `Property QueryGroup of object "expression <name>" refers to an object which cannot be found` | Direct-authored TMDL assigned a named expression or partition to a missing query group | Define the matching `queryGroup` object or remove `queryGroup:` from the generated expression/partition |
-| `The '<name>' measure cannot be created because a column with the same name already exists` | A table contains a measure whose name collides with a column name, such as both column `Orders` and measure `Orders` | Rename the measure to a business-specific name such as `Order Count` and update DAX and visual references |
+| `The '<name>' measure cannot be created because a column with the same name already exists` / `PFE_XL_MEASURE_COLUMN_ALREADY_EXIST` | The model contains a measure whose name collides with a column name, such as both column `ValueA` and measure `ValueA` | Rename the measure to a descriptive name such as `Value A Total` and update DAX and visual references |
 | `Cannot read properties of undefined (reading 'customTheme')` | Missing or incomplete report theme metadata | Repair `themeCollection` and resource package metadata; prefer metadata from Desktop-created project |
-| `Cannot read properties of undefined (reading 'visualContainers')` | Report storage mode and report shape mismatch, or Desktop cannot hydrate directly authored PBIR folder metadata | Verify `definition.pbir` version and actual files. For affected Desktop builds, use a Desktop/Fabric-created PBIR baseline or PBIR-Legacy `definition.pbir` version `1.0` with root `report.json` |
+| `Cannot read properties of undefined (reading 'visualContainers')` | Report storage mode and report shape mismatch, or Desktop cannot hydrate directly authored PBIR folder metadata | Verify `definition.pbir` version and actual files. For modern PBIR, use a Desktop/Fabric-created PBIR baseline. For compatibility repair, switch to PBIR-Legacy `definition.pbir` version `1.0` with root `report.json` containing `sections[].visualContainers[]` |
 | Data loads but no report pages appear | Report layer ignored or wrong report storage mode | Check `definition.pbir` version, `definition/` versus root `report.json`, page order, and opened project path |
 | Save/open errors from long paths or synced folders | PBIP folder/file paths exceed default Windows/Desktop limits, or project is saved directly in OneDrive/SharePoint | Use a short local output root and avoid direct OneDrive/SharePoint Desktop save targets |
 

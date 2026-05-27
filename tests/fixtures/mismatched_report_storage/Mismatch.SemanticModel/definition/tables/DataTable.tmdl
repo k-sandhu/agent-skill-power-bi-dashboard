@@ -1,0 +1,15 @@
+table DataTable
+	column ValueA
+		dataType: int64
+		summarizeBy: none
+
+	measure 'Value A Total' = SUM('DataTable'[ValueA])
+		formatString: #,0
+
+	partition DataTable = m
+		mode: import
+		source =
+				let
+					Source = #table({"ValueA"}, {{1}})
+				in
+					Source

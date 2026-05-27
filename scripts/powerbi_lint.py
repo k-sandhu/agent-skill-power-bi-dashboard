@@ -3,7 +3,8 @@
 
 This script intentionally avoids Power BI Desktop automation. It checks file
 presence, JSON shape, PBIR/PBIR-Legacy structure, static TMDL symbols, visual
-references where possible, layout overlap, theme metadata, and privacy risks.
+references where possible, measure/column collisions, layout overlap, theme
+metadata, and privacy risks.
 """
 
 from __future__ import annotations
@@ -289,7 +290,6 @@ def lint_report(ctx: LintContext, report_dir: Path | None) -> None:
         ctx.warn("pbir_version_unexpected", f"definition.pbir version {version!r} is not a known project report version.", definition_pbir_path)
     semantic_dir = find_semantic_dir(ctx, report_dir, definition_pbir)
     lint_semantic_model(ctx, semantic_dir)
-    check_measure_column_collisions(ctx)
     has_folder_pbir = (report_dir / "definition").exists()
     has_legacy_report = (report_dir / "report.json").exists()
     validate_report_storage_shape(ctx, report_dir, version, has_folder_pbir, has_legacy_report)
@@ -303,13 +303,25 @@ def lint_report(ctx: LintContext, report_dir: Path | None) -> None:
 
 
 def check_measure_column_collisions(ctx: LintContext) -> None:
-    for table, values in sorted(ctx.symbols.items()):
-        collisions = sorted(values["columns"] & values["measures"])
-        if collisions:
+    column_index: dict[str, list[tuple[str, str]]] = {}
+    for table, symbols in ctx.symbols.items():
+        for column in symbols["columns"]:
+            column_index.setdefault(column.lower(), []).append((table, column))
+
+    for table, symbols in ctx.symbols.items():
+        for measure in symbols["measures"]:
+            collisions = column_index.get(measure.lower(), [])
+            if not collisions:
+                continue
+
+            collision_text = ", ".join(
+                f"{collision_table}.{column}"
+                for collision_table, column in collisions
+            )
             ctx.error(
-                "measure_column_name_collision",
-                f"Table {table!r} has measure name(s) that collide with column name(s): {', '.join(collisions)}.",
-                ctx.symbol_paths.get(table, ctx.root),
+                "measure_column_collision",
+                f"Measure {table}.{measure!r} collides with column name(s): {collision_text}. Rename the measure or column and update DAX/report references.",
+                ctx.root,
             )
 
 
@@ -782,6 +794,7 @@ def lint_project(root: Path) -> dict[str, Any]:
         if isinstance(definition_pbir, dict):
             # lint_report also lints semantic model after resolving datasetReference.
             lint_report(ctx, report_dir)
+    check_measure_column_collisions(ctx)
     privacy_scan(ctx)
     errors = [finding for finding in ctx.findings if finding.level == "ERROR"]
     warnings = [finding for finding in ctx.findings if finding.level == "WARN"]

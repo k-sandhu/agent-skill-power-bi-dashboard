@@ -5,7 +5,7 @@ description: Build, modify, validate, and package Power BI PBIP dashboard/report
 
 # Power BI Dashboard
 
-Use this skill to produce reviewable Power BI dashboard artifacts in a build-validate-deliver loop. Optimize for human review: direct artifact edits, explicit assumptions, deterministic validation, Power BI Desktop compatibility, and clear status labels.
+Use this instruction set to produce reviewable Power BI dashboard artifacts in a build-validate-deliver loop. Optimize for human review: direct artifact edits, explicit assumptions, deterministic validation, Power BI Desktop compatibility, and clear status labels.
 
 ## Required References
 
@@ -36,6 +36,7 @@ Treat these as hard rules:
 - Embed the chosen source in Power Query M inside the semantic model partitions. Use `File.Contents`, `Folder.Files`, `Web.Contents`, `Csv.Document`, `Excel.Workbook`, `Json.Document`, or the appropriate connector pattern for the selected source.
 - Do not embed secrets, passwords, tokens, private keys, or credential-bearing connection strings in Power Query M, PBIR, TMDL, manifests, logs, validation files, or sample data.
 - Author TMDL for semantic models and use the smallest Desktop-compatible metadata surface unless a TOM/TMDL loader proves richer metadata works.
+- Do not create measures with names that collide with model column names. Rename the measure or column and update DAX/report visual references before attempting Desktop/Open validation.
 - Prefer PBIR folder format when starting from a Power BI Desktop/Fabric-created PBIR project or template. For from-scratch Desktop-rendered reports, use an existing Desktop/Fabric-generated PBIR template when available; otherwise disclose render risk before creating report metadata from scratch.
 - Keep PBIR-Legacy support for repair and compatibility work, but do not present it as the modern editable report format. Microsoft documents PBIR as the source-control-friendly editable report format.
 - Never treat JSON schema validation as proof that Power BI Desktop will render the report. Desktop/Fabric/open validation is a separate gate.
@@ -55,7 +56,7 @@ Follow the eight-phase workflow in `references/build-workflow.md`.
 1. Requirements: choose source mode, state assumptions, choose PBIR/PBIR-Legacy based on Microsoft guidance and available templates, detect validators/loaders, print a short plan.
 2. Data: create or connect data through Power Query M, profile it, validate parseability, date coverage, and orphan keys.
 3. Model TMDL: author tables, partitions, relationships, hierarchies, measures, semantic metadata, date table, and model switches.
-4. Model validation: parse TMDL when tooling exists, run static TMDL/DAX dependency checks, build the symbol table, run BPA.
+4. Model validation: parse TMDL when tooling exists, run static TMDL/DAX dependency checks, reject measure/column name collisions, build the symbol table, run BPA.
 5. Report authoring: edit PBIR or PBIR-Legacy files directly, load declared schemas when available, compute grid-based layout, add visuals, alt text, and tab order.
 6. Report validation: run `scripts/powerbi_lint.py`, validate schemas, visual references, layout overlaps, accessibility, visual types, theme metadata, and privacy.
 7. Open validation: attempt Desktop/Fabric/XMLA/TOM load when tooling exists.
@@ -132,9 +133,11 @@ Required top-level deliverables normally include:
 
 ## Bundled Helpers
 
-Use `scripts/powerbi_lint.py` before final response for deterministic file/key/reference checks. Use `scripts/powerbi_report_helpers.py` only for fragile PBIR/PBIR-Legacy JSON-shape utilities and validation helpers. Keep the authored Power BI files as the primary artifacts.
+Use `scripts/powerbi_lint.py` before reporting completion for deterministic file/key/reference checks. Use `scripts/powerbi_report_helpers.py` only for fragile PBIR/PBIR-Legacy JSON-shape utilities and validation helpers. Keep the authored Power BI files as the primary artifacts.
 
-## Reported Final Output
+On Windows, use `scripts/powerbi_desktop_smoke.ps1` for local Desktop open validation when Power BI Desktop is installed. It opens a `.pbip`, `.pbir`, or `.pbix`, checks the Desktop UI and recent trace files for blocking load/render errors, captures a screenshot, and can attempt a best-effort refresh through the UI. Treat its result as a smoke test, not a substitute for deterministic lint/schema/TMDL/DAX validation.
+
+## Reported Output
 
 End every build with:
 

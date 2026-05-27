@@ -1,6 +1,6 @@
 # Official Microsoft References
 
-Last reviewed: 2026-05-26.
+Last reviewed: 2026-05-27.
 
 Use these official Microsoft sources before changing file contracts, schema URLs, report format defaults, or Power Query connector patterns. If the user asks for current/latest compatibility or a Desktop version behaves differently, recheck these links first.
 
@@ -19,6 +19,7 @@ Use these official Microsoft sources before changing file contracts, schema URLs
   - Saving PBIP directly to OneDrive or SharePoint is not supported; synced folders can cause failed Desktop saves.
   - Report linguistic schema/page synonyms, Power BI Report Server optimized Desktop, RLS role members via Fabric REST API, and incremental refresh partitions via Fabric REST API are not supported.
 - Project report folder: https://learn.microsoft.com/en-us/power-bi/developer/projects/projects-report
+  - Rechecked 2026-05-27 after Desktop May 2026 report-render triage.
   - `definition.pbir` is required.
   - `definition.pbir` version `1.0` stores the report as PBIR-Legacy `report.json`.
   - `definition.pbir` version `4.0+` can store PBIR-Legacy `report.json` or PBIR `definition\`.

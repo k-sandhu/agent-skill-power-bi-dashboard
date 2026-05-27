@@ -179,7 +179,7 @@ Date range:
 Every non-diagnostic measure should:
 
 - Have a business definition, display folder, and explicit format string.
-- Use a name that does not collide with any column name in the same table. Prefer specific names such as `Order Count`, `Sales Amount`, or `Margin %` over reusing source column names.
+- Use a name that does not match any column name in the model. Prefer descriptive names such as `Value A Total` over `ValueA` when an imported `ValueA` column exists, and update DAX dependencies plus report visual `queryRef` values after any rename.
 - Avoid unnecessary iterator functions over large fact tables.
 - Avoid hardcoded business constants unless documented.
 
@@ -280,6 +280,7 @@ Requirements:
 - Ensure copied pages have unique `pageBinding.name` values and copied bookmarks only reference pages and visuals that also exist in the target report.
 - Treat `pages.json.activePageName` as a real page reference; an invalid value may be auto-fixed by Desktop and then saved over the authored metadata.
 - Use Desktop/Fabric-generated object names and examples when possible.
+- For Desktop-rendered work, start from a Desktop/Fabric-created PBIR baseline when possible. Directly authored PBIR folder reports remain draft for Desktop rendering until open validation proves pages and visuals render.
 - Do not claim Desktop render compatibility until Desktop/Fabric/open validation passes. Power BI Desktop May 2026 has been observed failing to hydrate at least one directly authored PBIR folder report and looking for legacy `visualContainers`.
 - Avoid custom visuals unless the user requests them and the package/source is known. If `publicCustomVisuals` is used, include matching assets and document tenant/licensing/governance risk.
 
@@ -312,7 +313,7 @@ Avoid:
 - Creating PBIR folder reports from scratch and claiming Desktop render compatibility without a Desktop/Fabric baseline and render validation.
 - Treating PBIR schema validation as evidence that Power BI Desktop will hydrate pages or visuals.
 - Serializing schema-constrained report fields from memory instead of validating their exact type, such as writing `reportVersionAtImport` as an object.
-- Creating measures with the same name as source columns.
+- Creating a measure with the same name as an imported or calculated column.
 - Renaming PBIR page or visual folders without updating every matching JSON `name` field and reference.
 - Copying PBIR pages, visuals, bookmarks, drillthrough, or tooltip metadata without checking page/visual references and `pageBinding.name` uniqueness.
 - Treating `activePageName` auto-repair by Desktop as a clean validation pass.
@@ -326,7 +327,7 @@ Avoid:
 - Snowflaked dimensions when denormalized dimensions are better for VertiPaq and usability.
 - Visible row-level surrogate primary keys on fact tables.
 - Hardcoded visual positions instead of grid-derived positions.
-- Cartesian-product sample data that creates implausible combinations.
+- Cross-join sample data that creates implausible combinations.
 - Storing percentages as 5.5 for 5.5%; store `0.055` and format as percent.
 - Default vertical-list slicers for every field.
 - Guessed visual type names.

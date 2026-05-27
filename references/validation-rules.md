@@ -41,7 +41,7 @@ If a required external validator is unavailable:
 
 ## Power BI Lint
 
-Always run the bundled lint script before final response:
+Always run the bundled lint script before reporting completion:
 
 ```bash
 python scripts/powerbi_lint.py <project-or-version-root> --format json --output <validation/powerbi_lint.json>
@@ -56,6 +56,7 @@ The lint script must check:
 - TMDL semantic model folder contains `definition/database.tmdl`, `definition/model.tmdl`, `definition/relationships.tmdl`, and at least one table `.tmdl` when using TMDL.
 - TMDL files do not contain known unsupported Desktop properties in unsafe contexts: relationship `cardinality:`, culture `contentType:`, or unsupported direct table-level `description:`.
 - TMDL `queryGroup:` references on generated expressions or partitions resolve to a declared `queryGroup` object when query groups are emitted.
+- Static symbol table validation fails if any measure name collides with any model column name, compared case-insensitively.
 - Project text files are UTF-8 without BOM; generated file paths stay below Desktop/Fabric path limits.
 - `.gitignore` excludes `.pbi/localSettings.json` and `.pbi/cache.abf`; `.pbi/unappliedChanges.json` is surfaced when present.
 - Report folder exists and contains `definition.pbir`.
@@ -74,7 +75,7 @@ The lint script must check:
 - Every visual has explicit tab order when the format exposes it.
 - Privacy scan finds no secrets, tokens, passwords, private keys, credential-bearing connection strings, or real PII patterns in generated artifacts.
 
-Any lint `ERROR` blocks `VALIDATED`. Lint `WARN` items must be surfaced in the manifest and final response.
+Any lint `ERROR` blocks `VALIDATED`. Lint `WARN` items must be surfaced in the manifest and completion report.
 
 ## Report Storage Validation
 
@@ -151,7 +152,8 @@ Every measure must:
 - Parse successfully when tooling exists.
 - Resolve all dependencies.
 - Avoid references to missing tables, columns, or measures.
-- Avoid name collisions with columns in the same table. For example, do not create both `FactSales[Orders]` and measure `[Orders]`; rename the measure to a business-specific label such as `[Order Count]`.
+- Avoid name collisions with any column in the model. For example, do not create both `DataTable[ValueA]` and measure `[ValueA]`; rename the measure to a descriptive label such as `[Value A Total]`.
+- Write any measure/column collisions to `dax_validation.json` or BPA output before report authoring.
 - Use explicit measures for report visuals, not implicit aggregations.
 
 Where execution tooling is available, smoke-test non-diagnostic measures with a basic query such as:
@@ -256,14 +258,24 @@ Map common Desktop errors to deterministic remediation:
 - `Property QueryGroup of object "expression <name>" refers to an object which cannot be found`: a generated named expression or partition has `queryGroup: <group>` but no matching `queryGroup <group>` object exists in the TMDL project. Define the missing query group or omit the `queryGroup:` property for compatibility.
 - `reportVersionAtImport` schema type error: change PBIR `definition/report.json` so `reportVersionAtImport` matches the declared schema, or regenerate the file from a matching Desktop/Fabric baseline.
 - `reportVersionAtImport` schema drift between examples: follow the exact `$schema` in `definition/report.json`; do not copy a schema `3.1.0` theme object into a schema `1.0.0` file.
-- `The '<name>' measure cannot be created because a column with the same name already exists`: rename the measure, update dependent measures, and update visual `queryRef` values.
+- `The '<name>' measure cannot be created because a column with the same name already exists` / `PFE_XL_MEASURE_COLUMN_ALREADY_EXIST`: rename the measure, update dependent measures, and update visual `queryRef` values.
 - Page or visual disappears after folder rename: restore a PBIR-compliant name and exact folder/JSON identity alignment.
 - `Values for the 'pageBinding.name' property must be unique`: assign a unique pageBinding name when copying pages, drillthrough, or page tooltip metadata.
 - Bookmarks lose state after copying: ensure copied bookmark references point to copied pages and visuals; otherwise Desktop can remove invalid bookmark state.
 - Power Query privacy prompt or firewall error: set source privacy levels, avoid unsafe cross-boundary merges, and do not rely on ignored privacy levels for service semantic models.
 - `Cannot read properties of undefined (reading 'customTheme')`: repair report theme metadata. For PBIR-Legacy, ensure top-level parsed `config.themeCollection.baseTheme` exists and `resourcePackages` has matching shared/base theme entries. For PBIR, ensure `definition/report.json` has valid `themeCollection` per schema.
-- `Cannot read properties of undefined (reading 'visualContainers')`: verify report storage mode, PBIR versus PBIR-Legacy shape, and whether Desktop can hydrate the report format. A directly authored PBIR folder report with `definition.pbir` version `4.0` can still fail Desktop hydration; use a Desktop/Fabric-created PBIR baseline or PBIR-Legacy compatibility repair when the target Desktop version requires it.
+- `Cannot read properties of undefined (reading 'visualContainers')`: verify report storage mode, PBIR versus PBIR-Legacy shape, and whether Desktop can hydrate the report format. A directly authored PBIR folder report with `definition.pbir` version `4.0` can still fail Desktop hydration; use a Desktop/Fabric-created PBIR baseline for modern PBIR, or switch to PBIR-Legacy compatibility with `definition.pbir` version `1.0` and root `report.json` containing `sections[].visualContainers[]`.
 - Data loads but no report pages appear: verify `definition.pbir` version, `definition/` versus root `report.json`, page order, and whether Desktop is opening the intended project/version.
+
+## Desktop Smoke Script
+
+When running on Windows with Power BI Desktop installed, run the bundled smoke script after deterministic validators pass:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/powerbi_desktop_smoke.ps1 -ReportPath <project.pbip-or-definition.pbir-or-report.pbix> -OutputDir <validation-dir> -TimeoutSeconds 180
+```
+
+Use `-Refresh` only as a best-effort UI refresh check. Power BI Desktop does not expose a supported command-line refresh-and-validate contract. The smoke script may promote a build from `VALIDATED` to `DESKTOP_VERIFIED` only when the JSON output is `PASS`, a screenshot is captured, and the result shows no blocking UI or trace-log findings. If the script cannot run, mark Desktop/Open validation as `NOT RUN` and keep the status capped below `DESKTOP_VERIFIED`.
 
 ## Self-Verification Table
 
@@ -284,6 +296,7 @@ MUST items:
 - Zero orphan foreign keys across fact tables.
 - Date table is marked.
 - No measure references a non-existent column, table, or measure.
+- No measure name collides with a column name.
 - No ambiguous active relationship paths.
 - Zero Critical BPA violations.
 - No secrets or credentials are present in generated or modified files.

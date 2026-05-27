@@ -1,0 +1,19 @@
+table DataTable
+	column ValueA
+		dataType: int64
+		summarizeBy: none
+
+	column ValueB
+		dataType: double
+		summarizeBy: none
+
+	measure valuea = SUM('DataTable'[ValueA])
+		formatString: #,0
+
+	partition DataTable = m
+		mode: import
+		source =
+				let
+					Source = #table({"ValueA", "ValueB"}, {{1, 10.0}})
+				in
+					Source

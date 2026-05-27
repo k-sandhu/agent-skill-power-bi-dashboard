@@ -10,7 +10,7 @@ Every build must produce a reviewable PBIP project or a clearly scoped edit to a
 - Report Structure
 - BUILD_MANIFEST.md
 - First-Open Prompts
-- Final Response Contract
+- Completion Report Contract
 
 ## Versioning
 
@@ -299,7 +299,7 @@ List expected prompts in the manifest:
 - map/geocoding prompts
 - uncertified custom visual prompts
 
-## Final Response Contract
+## Completion Report Contract
 
 Report:
 
