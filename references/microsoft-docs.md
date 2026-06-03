@@ -1,6 +1,6 @@
 # Official Microsoft References
 
-Last reviewed: 2026-05-27.
+Last reviewed: 2026-06-03.
 
 Use these official Microsoft sources before changing file contracts, schema URLs, report format defaults, or Power Query connector patterns. If the user asks for current/latest compatibility or a Desktop version behaves differently, recheck these links first.
 
@@ -18,6 +18,7 @@ Use these official Microsoft sources before changing file contracts, schema URLs
   - Windows/Desktop project paths can hit the default 260-character path limit; short project roots are recommended.
   - Saving PBIP directly to OneDrive or SharePoint is not supported; synced folders can cause failed Desktop saves.
   - Report linguistic schema/page synonyms, Power BI Report Server optimized Desktop, RLS role members via Fabric REST API, and incremental refresh partitions via Fabric REST API are not supported.
+  - Rechecked 2026-06-03 while broadening skill coverage from file generation to report lifecycle.
 - Project report folder: https://learn.microsoft.com/en-us/power-bi/developer/projects/projects-report
   - Rechecked 2026-05-27 after Desktop May 2026 report-render triage.
   - `definition.pbir` is required.
@@ -38,6 +39,7 @@ Use these official Microsoft sources before changing file contracts, schema URLs
   - PBIR uses formatted JSON and separate files for report, pages, visuals, bookmarks, and related metadata.
   - PBIR supports modifications from non-Power BI applications when files obey schemas.
   - PBIR is in preview as of the last review date; recheck before treating it as GA/default.
+  - As of the 2026-06-03 recheck, Microsoft states PBIR is source-control-friendly, PBIR/TMDL are the report/model formats for PBIP, and PBIR is expected to become the default at GA.
 - Project semantic model folder: https://learn.microsoft.com/en-us/power-bi/developer/projects/projects-dataset
   - `definition.pbism` is required.
   - `definition.pbism` version `4.0+` supports TMDL in the `definition\` folder.
@@ -112,6 +114,18 @@ Use these official Microsoft sources before changing file contracts, schema URLs
 - Bidirectional relationship guidance: https://learn.microsoft.com/en-us/power-bi/guidance/relationships-bidirectional-filtering
   - Minimize bidirectional relationships; they can harm performance and create confusing report experiences.
 
+## Report Lifecycle, UX, Accessibility, And Performance
+
+- Power BI implementation planning: https://learn.microsoft.com/en-us/power-bi/guidance/powerbi-implementation-planning-introduction
+  - Report work should be anchored in usage scenarios, content lifecycle management, security, distribution/sharing, gateways, auditing, monitoring, and adoption considerations.
+  - Rechecked 2026-06-03 to ensure the skill covers more than file generation.
+- Design Power BI reports for accessibility: https://learn.microsoft.com/en-us/power-bi/create-reports/desktop-accessibility-creating-reports
+  - Authors are responsible for configurable accessibility features such as alt text, tab order, titles and labels, markers, and report themes.
+  - Alt text should be set for meaningful visuals, and dynamic alt text can be used when the underlying data changes.
+- Optimization guide for Power BI: https://learn.microsoft.com/en-us/power-bi/guidance/power-bi-optimization
+  - Optimization spans data sources, data model, visualizations/reports, and the environment such as capacity, gateways, and network.
+  - Semantic model design underpins the reporting experience; names and descriptions help report authors and consumers use the model correctly.
+
 ## Recheck Triggers
 
 Reopen the official docs before finalizing when:
@@ -123,4 +137,4 @@ Reopen the official docs before finalizing when:
 - Desktop throws a render or open error.
 - The source connector pattern requires credentials, privacy levels, custom connectors, DirectQuery, incremental refresh, or Fabric-only behavior.
 - The project will be deployed through Fabric Git or Fabric REST APIs.
-- The build uses Direct Lake, composite models, custom visuals, bookmarks, page tooltips, drillthrough, report-level measures, or copied PBIR pages/visuals.
+- The build uses Direct Lake, composite models, custom visuals, bookmarks, page tooltips, drillthrough, report-level measures, copied PBIR pages/visuals, deployment pipelines, Fabric Git, gateway refresh, RLS, sensitivity labels, or production app distribution.

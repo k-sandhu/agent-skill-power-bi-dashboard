@@ -25,7 +25,17 @@
       "filters": "[]",
       "height": 720,
       "name": "ReportSectionOverview",
-      "visualContainers": [],
+      "visualContainers": [
+        {
+          "config": "{\"name\":\"VisualValueATotal\",\"layouts\":[{\"id\":0,\"position\":{\"x\":24,\"y\":80,\"z\":1,\"width\":400,\"height\":220,\"tabOrder\":1}}],\"singleVisual\":{\"visualType\":\"card\",\"projections\":{\"Values\":[{\"queryRef\":\"DataTable.Value A Total\",\"active\":true}]},\"prototypeQuery\":{\"Version\":2,\"From\":[{\"Name\":\"d\",\"Entity\":\"DataTable\",\"Type\":0}],\"Select\":[{\"Measure\":{\"Expression\":{\"SourceRef\":{\"Source\":\"d\"}},\"Property\":\"Value A Total\"},\"Name\":\"DataTable.Value A Total\",\"NativeReferenceName\":\"Value A Total\"}]},\"drillFilterOtherVisuals\":true}}",
+          "filters": "[]",
+          "height": 220,
+          "width": 400,
+          "x": 24,
+          "y": 80,
+          "z": 1
+        }
+      ],
       "width": 1280
     }
   ]

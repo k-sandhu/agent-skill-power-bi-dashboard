@@ -11,12 +11,15 @@ Validation integrity determines the status label. Prefer explicit `NOT RUN` over
 - PBIR Folder Structural Validation
 - PBIR-Legacy Structural Validation
 - TMDL Validation
+- Power Query M Validation
 - DAX Validation
 - Visual Reference Validation
 - Referential Integrity
 - BPA Rules
 - Privacy Rules
 - Layout And Accessibility Validation
+- Interaction Validation
+- Performance Validation
 - Power BI Desktop Error Triage
 - Self-Verification Table
 
@@ -29,6 +32,8 @@ Before finalizing, detect and report:
 - Ability to load or fetch the exact `$schema` URL declared in each PBIR JSON file.
 - TMDL parser/loader: Microsoft.AnalysisServices.Tabular `TmdlSerializer`, Tabular Editor CLI, TOM/AMO, XMLA/Fabric, or equivalent.
 - DAX parse and dependency validator through TOM, Tabular Editor, XMLA, Power BI Desktop local model, Fabric semantic model tooling, or equivalent.
+- ADOMD query capability for Desktop/Fabric row counts and live DAX smoke tests.
+- TOM/AMO refresh/admin capability, including installed DLLs, Tabular Editor, or NuGet fallback package discovery for `Microsoft.AnalysisServices.retail.amd64`.
 - BPA engine: Tabular Editor BPA, Fabric semantic-link BPA, or explicitly implemented static rule engine.
 - Desktop/Open loader: Power BI Desktop, Fabric workspace load, XMLA endpoint, TOM loader, or equivalent.
 
@@ -56,6 +61,8 @@ The lint script must check:
 - TMDL semantic model folder contains `definition/database.tmdl`, `definition/model.tmdl`, `definition/relationships.tmdl`, and at least one table `.tmdl` when using TMDL.
 - TMDL files do not contain known unsupported Desktop properties in unsafe contexts: relationship `cardinality:`, culture `contentType:`, or unsupported direct table-level `description:`.
 - TMDL `queryGroup:` references on generated expressions or partitions resolve to a declared `queryGroup` object when query groups are emitted.
+- Static Power Query M red flags: suspicious double row selectors such as `Column{{0}}`, unbalanced delimiters in generated M calls, empty top-level arguments, malformed generated calls to `Table.SelectColumns`, `Table.TransformColumnTypes`, and `Table.ExpandTableColumn`, and non-list `Table.SelectColumns` generated style warnings.
+- Generated Desktop-targeted measures have a non-empty same-line DAX expression and do not include metadata tokens such as `formatString:`, `displayFolder:`, `description:`, or `SYNTAXERROR` inside the expression text.
 - Static symbol table validation fails if any measure name collides with any model column name, compared case-insensitively.
 - Project text files are UTF-8 without BOM; generated file paths stay below Desktop/Fabric path limits.
 - `.gitignore` excludes `.pbi/localSettings.json` and `.pbi/cache.abf`; `.pbi/unappliedChanges.json` is surfaced when present.
@@ -71,9 +78,12 @@ The lint script must check:
 - PBIR service size limits are not exceeded: 1,000 pages, 1,000 visuals per page, 1,000 resource package files, 300 MB resource packages, and 300 MB report files.
 - Fabric Git limits are not exceeded when targeting Fabric Git: 250-character paths, 25 MB files, and one system-file mode per item (`.platform` or legacy pair, not both).
 - Visual query references resolve to the static symbol table where possible.
+- Generated reports have at least one page and at least one visual unless explicitly model-only.
 - Visual bounding boxes do not overlap within a page.
 - Every visual has explicit tab order when the format exposes it.
-- Privacy scan finds no secrets, tokens, passwords, private keys, credential-bearing connection strings, or real PII patterns in generated artifacts.
+- Drillthrough, tooltip, bookmark, button, sync slicer, and page-navigation references resolve where statically checkable.
+- Privacy scan finds no secrets, tokens, passwords, private keys, credential-bearing connection strings, or unreviewed persisted PII patterns in generated artifacts. Potential PII pattern matches are warnings until confirmed real, then must be remediated or explicitly accepted by the user.
+- Validation artifacts are not stale: `open_validation.json`, `dax_validation.json`, `self_verification.json`, and `BUILD_MANIFEST.md` are rewritten after later Desktop, refresh, screenshot, or DAX execution outputs.
 
 Any lint `ERROR` blocks `VALIDATED`. Lint `WARN` items must be surfaced in the manifest and completion report.
 
@@ -145,6 +155,20 @@ For root-level `<project>.Report/report.json`:
 - Warn when `.pbi/unappliedChanges.json` exists in the semantic model folder; applying it in Desktop can overwrite externally edited Power Query expressions.
 - Warn when `.pbi/cache.abf` exists in a deliverable; Desktop can load cached data and overwrite model definition metadata.
 
+## Power Query M Validation
+
+- Validate generated Power Query M text with the strongest available tooling. Prefer Desktop/TOM load, Power Query parser tooling, or Desktop refresh over regex-only checks.
+- Static lint must reject obvious generated M syntax hazards:
+  - row/index selectors shaped like `Column{{0}}` or `Table{{0}}` where a single row selector was intended
+  - unbalanced parentheses, braces, brackets, or unterminated strings inside generated function calls
+  - empty top-level function arguments
+  - `Table.SelectColumns`, `Table.TransformColumnTypes`, and `Table.ExpandTableColumn` calls with too few arguments or list arguments missing where generated patterns require them
+- Static lint should warn, not fail, when `Table.SelectColumns` uses a non-list column argument unless a real M parser or Desktop refresh proves it invalid.
+- `Table.TransformColumnTypes` generated by the skill must use a nested list of `{columnName, type}` pairs.
+- `Table.ExpandTableColumn` generated by the skill must pass a list for expanded column names and, when supplied, a matching list for replacement names.
+- Static M lint is not proof that Power Query refresh works. Desktop/TOM refresh or an equivalent loader must still prove import refresh where available.
+- Prefer local CSV/JSON/Excel extracts for generated demo dashboards unless the user explicitly requested live web/API refresh. Record when live refresh is required and what credentials/privacy prompts are expected.
+
 ## DAX Validation
 
 Every measure must:
@@ -155,6 +179,8 @@ Every measure must:
 - Avoid name collisions with any column in the model. For example, do not create both `DataTable[ValueA]` and measure `[ValueA]`; rename the measure to a descriptive label such as `[Value A Total]`.
 - Write any measure/column collisions to `dax_validation.json` or BPA output before report authoring.
 - Use explicit measures for report visuals, not implicit aggregations.
+- For generated Desktop-targeted TMDL, serialize the DAX expression on the same line as `measure <name> =`. Multi-line measure expressions require proof from a real TMDL serializer or a Desktop-generated fixture before delivery.
+- Reject live or static measure expressions that include TMDL metadata lines inside the DAX text, including `formatString:`, `displayFolder:`, `description:`, or `SYNTAXERROR`.
 
 Where execution tooling is available, smoke-test non-diagnostic measures with a basic query such as:
 
@@ -163,6 +189,8 @@ EVALUATE ROW("<MeasureName>", [MeasureName])
 ```
 
 If execution tooling is unavailable, mark DAX execution smoke tests `NOT RUN`.
+
+When Power BI Desktop/Fabric/XMLA exposes the live model, query measure metadata through DMV/TOM and persist the result. If the live expression differs materially from the authored TMDL expression, investigate before delivery.
 
 ## Visual Reference Validation
 
@@ -220,6 +248,7 @@ Never write the following into PBIR, TMDL, Power Query M, manifests, logs, valid
 - Connection strings with embedded credentials.
 - Personal identifiers not explicitly supplied for the report.
 - Real PII in sample data.
+- If static privacy scanning flags an email, account identifier, national identifier, or payment-card-like pattern, review whether it is synthetic, public, user-supplied, or accidental persisted data before delivery.
 
 For source data:
 
@@ -246,7 +275,28 @@ For source data:
 - Verify every data visual has alt text when supported by the report format.
 - Verify every page has a title visual.
 - Verify every page has explicit tab order.
+- Verify theme contrast/high-contrast implications when theme metadata is generated or changed. If automated contrast validation cannot run, mark it `NOT RUN`.
 - Verify sync slicer groups where cross-page filters are used.
+
+## Interaction Validation
+
+- Validate all drillthrough fields against the model symbol table and target pages.
+- Validate tooltip page bindings against existing pages, visuals, and fields.
+- Validate bookmark state references against existing page and visual names.
+- Validate button/navigation actions against existing pages, bookmarks, URLs, or drillthrough targets.
+- Validate sync slicer group membership and ensure synced slicers reference compatible fields.
+- Validate reset/filter-clear bookmarks when the report uses persistent slicers, bookmarks, or hidden filter states.
+- Inspect report/page/visual filters, slicer states, bookmarks, and persisted query state for sensitive values before packaging.
+- If the report format stores interactions in unsupported or opaque metadata, preserve existing files, mark the interaction validation scope as limited, and require Desktop/Fabric open validation before strong claims.
+
+## Performance Validation
+
+- Record model and report performance risk signals even when runtime performance tools are unavailable.
+- Warn when any page exceeds a reasonable generated-report density threshold, such as more than 12 visible visuals, unless the design is intentionally a dense operational page.
+- Warn when high-cardinality columns are visible, used in slicers, or used in legends without justification.
+- Warn when DirectQuery/composite/live-connection reports lack documented source, gateway, aggregation, and capacity assumptions.
+- Treat actual performance as `NOT RUN` unless the build runs Performance Analyzer export, DAX Studio/server timings, XMLA query diagnostics, Fabric monitoring, or another concrete timing source.
+- Do not claim performance optimization from visual count, model shape, or BPA checks alone; those are risk indicators, not timing proof.
 
 ## Power BI Desktop Error Triage
 
@@ -275,7 +325,15 @@ When running on Windows with Power BI Desktop installed, run the bundled smoke s
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/powerbi_desktop_smoke.ps1 -ReportPath <project.pbip-or-definition.pbir-or-report.pbix> -OutputDir <validation-dir> -TimeoutSeconds 180
 ```
 
-Use `-Refresh` only as a best-effort UI refresh check. Power BI Desktop does not expose a supported command-line refresh-and-validate contract. The smoke script may promote a build from `VALIDATED` to `DESKTOP_VERIFIED` only when the JSON output is `PASS`, a screenshot is captured, and the result shows no blocking UI or trace-log findings. If the script cannot run, mark Desktop/Open validation as `NOT RUN` and keep the status capped below `DESKTOP_VERIFIED`.
+Use `-Refresh` only as a best-effort UI refresh check. Power BI Desktop does not expose a supported command-line refresh-and-validate contract. Prefer TOM refresh against the local Desktop model once the Analysis Services workspace port is discovered. The smoke script may contribute to `DESKTOP_VERIFIED` only when the JSON output is `PASS`, a process-bound screenshot is captured or the fallback is clearly labeled, and the result shows no blocking UI or trace-log findings. If the script cannot run, mark Desktop/Open validation as `NOT RUN` and keep the status capped below `DESKTOP_VERIFIED`.
+
+For `DESKTOP_VERIFIED`, require all applicable runtime artifacts:
+
+- `open_validation.json`: Desktop/Fabric/open loader status, process/window or loader identity, screenshot path, blocking/non-blocking findings, and refresh/load method.
+- `desktop_row_counts.json` or `row_counts.json`: row counts for key fact and dimension tables after refresh/load.
+- `dax_execution_smoke.json`: one live smoke query per non-diagnostic measure, with failures recorded.
+- `dax_validation.json`: updated after live smoke and DMV/TOM metadata inspection.
+- post-refresh/render screenshot: captured from the target process/window handle where possible.
 
 ## Self-Verification Table
 
@@ -291,8 +349,12 @@ MUST items:
 - PBIR `reportVersionAtImport` shape matches the declared schema when present.
 - PBIR page/visual names and `pageBinding.name` values are valid and unique.
 - All generated or modified TMDL files parse/deserializes through TMDL tooling, or static TMDL lint passes with external parser marked `NOT RUN`.
+- Generated Power Query M passes static M lint and Desktop/TOM refresh when refresh tooling is available.
 - All generated TMDL `queryGroup:` references resolve to declared query groups when query groups are used.
+- Generated Desktop-targeted measures are serialized with single-line DAX expressions or backed by serializer/Desktop fixture proof.
 - Every visual `queryRef` resolves where statically checkable.
+- Every generated report has at least one page and at least one visual unless explicitly model-only.
+- Expected key table row counts are nonzero after Desktop/Fabric load or explicitly justified.
 - Zero orphan foreign keys across fact tables.
 - Date table is marked.
 - No measure references a non-existent column, table, or measure.
@@ -311,11 +373,15 @@ SHOULD items:
 - Geography columns have `dataCategory` set.
 - Every data visual has alt text.
 - Every page has explicit tab order.
+- Drillthrough, tooltip, bookmark, button, page navigation, and sync slicer references validate where statically checkable.
 - No visual bounding-box overlaps within a page.
+- Performance risk scan completed and actual timing marked `PASS` or `NOT RUN`.
 - Auto date/time is disabled at model level.
 - `discourageImplicitMeasures` is true.
 - DAX smoke tests executed if tooling is available.
-- Desktop/Open validation executed if tooling is available.
+- Live DMV/TOM measure metadata inspection executed if tooling is available.
+- Desktop/Open validation executed if tooling is available, including process-bound screenshot evidence for local Desktop.
+- Final manifest and validation files were rewritten after the latest Desktop, refresh, screenshot, and DAX execution outputs.
 
 MAY items:
 

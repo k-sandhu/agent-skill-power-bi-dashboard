@@ -13,6 +13,8 @@ Use these rules when authoring TMDL semantic models, Power Query M, DAX, and PBI
 - DAX Rules
 - Slicer Rules
 - Chart Rules
+- Report UX And Interaction Rules
+- Performance Rules
 - Report Authoring Rules
 - PBIR Folder Rules
 - PBIR-Legacy Compatibility Rules
@@ -36,6 +38,8 @@ Ask for source mode unless the user has already specified it:
 - `web_api`: use `Web.Contents("<base-url>", [RelativePath = "...", Query = [...]])`.
 - `database_or_connector`: use the appropriate connector expression, but never embed credentials.
 - `existing_project`: preserve and modify the existing source expressions unless the user asks to change them.
+
+For demo dashboards, prefer build-time extracts into local CSV/JSON/Excel files unless the user explicitly requests live web/API refresh. Runtime web queries make Desktop validation, credentials, privacy prompts, and reproducibility harder; document the tradeoff when live refresh is intentional.
 
 Preferred M patterns:
 
@@ -74,6 +78,14 @@ in
 For API keys, use `ApiKeyName` for the parameter name only. Credential values belong in Power BI credential storage, not in files.
 
 For multiple-source queries, document expected privacy levels and avoid merges that require data to cross private/organizational/public boundaries. Do not depend on "ignore privacy levels" because that setting is not honored for published semantic models.
+
+Generated M safety rules:
+
+- Do not use double row selectors such as `Column{{0}}` or `Table{{0}}`; use a single row selector like `Source{0}` only when that is the intended shape.
+- Keep `Table.SelectColumns`, `Table.TransformColumnTypes`, and `Table.ExpandTableColumn` calls mechanically simple and lintable.
+- Use a nested list of `{columnName, type}` pairs for `Table.TransformColumnTypes`.
+- Use list arguments for expanded and replacement column names in `Table.ExpandTableColumn`.
+- Prefer explicit intermediate names over dense inline expressions when it improves parseability.
 
 ## Model Symbol Table
 
@@ -179,6 +191,7 @@ Date range:
 Every non-diagnostic measure should:
 
 - Have a business definition, display folder, and explicit format string.
+- For generated Desktop-targeted TMDL, keep the DAX expression on the same `measure <name> = <expression>` line unless a real serializer or Desktop-generated fixture proves a richer multi-line expression is accepted.
 - Use a name that does not match any column name in the model. Prefer descriptive names such as `Value A Total` over `ValueA` when an imported `ValueA` column exists, and update DAX dependencies plus report visual `queryRef` values after any rename.
 - Avoid unnecessary iterator functions over large fact tables.
 - Avoid hardcoded business constants unless documented.
@@ -232,6 +245,50 @@ Choose visual type from data shape:
 
 Never use a raw gauge for executive contexts unless specifically requested.
 
+## Report UX And Interaction Rules
+
+Start report authoring from the user's decision workflow:
+
+- Overview pages answer "what changed, where, and whether action is needed."
+- Detail pages answer "why did it change and which records/categories are driving it."
+- Drillthrough pages answer a specific entity question and must declare required drillthrough fields.
+- Tooltip pages add context without becoming the only place a critical metric is available.
+- Exception/risk pages prioritize outliers, threshold breaches, missing data, and operational follow-up.
+
+Interaction rules:
+
+- Define slicer scope per page and across pages before authoring visuals.
+- Keep cross-filter and cross-highlight behavior intentional. Disable interactions that make a visual misleading or unreadable.
+- Use sync slicers only when cross-page state improves the workflow; document sync groups.
+- Bookmarks and buttons must have named targets and a reset path when they change filters, visibility, or navigation.
+- Drillthrough and tooltip page bindings must reference fields that exist in the semantic model and visuals that still exist after copying.
+- Avoid hiding critical state in bookmarks, slicer selections, or visual-level filters without documenting it in the manifest.
+- Use dynamic titles/subtitles when slicers materially change the interpretation of a page.
+
+Theme and formatting rules:
+
+- Use a real theme for branded or production-like reports: data colors, background, foreground/text, visual headers, grid/table styling, and high-contrast implications.
+- Conditional formatting must encode a documented business rule, threshold, variance, or status. Record hardcoded thresholds in the manifest.
+- Avoid decorative-only visuals unless they clarify grouping, navigation, or status.
+- Use consistent number/date formats across visuals and model measures. Prefer ISO dates in validation and manifest outputs.
+
+Mobile:
+
+- Create or edit mobile layout only from an existing Desktop-generated mobile baseline or a proven fixture.
+- If mobile layout cannot be authored safely, mark mobile validation `NOT RUN` and ensure the default report canvas remains usable at common desktop/browser sizes.
+
+## Performance Rules
+
+Design for model and report performance before validation:
+
+- Prefer import mode and star schema for generated dashboards unless DirectQuery, Direct Lake, or composite mode is explicitly required.
+- Keep page visual count low enough for repeated use; split dense workflows into overview/detail pages instead of one overloaded canvas.
+- Avoid high-cardinality columns in slicers, legends, and visible tables unless the use case requires them and the manifest documents the risk.
+- Use explicit measures and pre-shaped dimensions instead of heavy visual-level calculations or repeated implicit aggregations.
+- Avoid many-to-many, bidirectional, and limited relationships unless the model requirement is explicit and the tradeoff is documented.
+- For DirectQuery/composite scenarios, document source query folding expectations, native query prompts, aggregation strategy, and gateway/capacity implications.
+- Treat performance validation as `NOT RUN` unless actual timing, Performance Analyzer export, XMLA diagnostics, or equivalent tooling is executed.
+
 ## Report Authoring Rules
 
 Choose report storage before editing visuals:
@@ -242,6 +299,7 @@ Choose report storage before editing visuals:
 Common rules:
 
 - Compute visual positions from a grid.
+- Define page role, interaction behavior, and performance budget before placing visuals.
 - Add alt text to every data visual when the format can represent it reliably.
 - Set explicit tab order per page.
 - Set sync-slicer groups for cross-page filters when appropriate.
@@ -314,6 +372,8 @@ Avoid:
 - Treating PBIR schema validation as evidence that Power BI Desktop will hydrate pages or visuals.
 - Serializing schema-constrained report fields from memory instead of validating their exact type, such as writing `reportVersionAtImport` as an object.
 - Creating a measure with the same name as an imported or calculated column.
+- Emitting multi-line generated measure expressions that Desktop may deserialize as DAX plus TMDL metadata lines.
+- Leaving live measure expressions polluted with `formatString:`, `displayFolder:`, `description:`, or `SYNTAXERROR`.
 - Renaming PBIR page or visual folders without updating every matching JSON `name` field and reference.
 - Copying PBIR pages, visuals, bookmarks, drillthrough, or tooltip metadata without checking page/visual references and `pageBinding.name` uniqueness.
 - Treating `activePageName` auto-repair by Desktop as a clean validation pass.

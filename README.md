@@ -11,21 +11,25 @@ The package is designed for teams who want AI-assisted Power BI development with
 | ✓ | PBIP project authoring | Creates and edits source-controlled `.pbip`, semantic model, report, data, validation, and manifest files. |
 | ✓ | Semantic model generation | Authors TMDL tables, partitions, relationships, measures, model defaults, and date/model metadata. |
 | ✓ | Power Query source wiring | Uses local files, folders, web/API patterns, database/connectors, or mock data without embedding credentials. |
-| ✓ | Report file authoring | Works with PBIR folder reports and PBIR-Legacy compatibility reports, including pages, visuals, layout, and theme metadata. |
+| ✓ | Static M safeguards | Flags clear generated Power Query M hazards such as malformed table functions, suspicious double-brace indexing, and unbalanced function calls. |
+| ✓ | Report lifecycle planning | Captures audience, business questions, KPI definitions, page roles, interactions, security/RLS, deployment target, refresh, accessibility, and performance assumptions. |
+| ✓ | Report file authoring | Works with PBIR folder reports and PBIR-Legacy compatibility reports, including pages, visuals, interactions, layout, themes, bookmarks, tooltips, drillthrough, and navigation metadata. |
 | ✓ | Deterministic linting | Checks project shape, JSON structure, TMDL presence, visual references, layout overlap, storage mismatches, and privacy risks. |
 | ✓ | Model safety checks | Flags unresolved references, measure/column name collisions, unsupported Desktop TMDL properties, and BPA-style critical issues. |
-| ✓ | Desktop compatibility guidance | Documents known Power BI Desktop load/render failures and deterministic remediation paths. |
-| ✓ | Windows Desktop smoke testing | Opens `.pbip`, `.pbir`, or `.pbix` in Power BI Desktop, checks UI/log errors, and captures validation output. |
+| ✓ | Desktop compatibility guidance | Documents known Power BI Desktop load/render, refresh, DAX, and screenshot validation failures with remediation paths. |
+| ✓ | Windows Desktop smoke testing | Opens `.pbip`, `.pbir`, or `.pbix` in Power BI Desktop, checks UI/log errors, and captures process-bound validation output where possible. |
 | ✓ | Packaging and handoff | Produces `BUILD_MANIFEST.md`, validation outputs, status labels, known limitations, and next-step guidance. |
-| ✓ | Regression fixtures | Includes minimal valid, collision, and report-storage mismatch fixtures for linter checks. |
+| ✓ | Regression fixtures | Includes valid report, collision, report-storage mismatch, and M/measure serialization failure fixtures for linter checks. |
 
 ## What This Helps You Do
 
 - Build new Power BI PBIP dashboard/report projects.
 - Modify existing PBIP semantic models and reports.
 - Generate TMDL semantic model files, Power Query M partitions, DAX measures, and PBIR report metadata.
+- Plan and document the report experience from requirements through deployment handoff: page inventory, visual interactions, bookmarks, drillthrough, tooltip pages, accessibility, performance, refresh, RLS/security, and publishing constraints.
 - Package reviewable deliverables with data profiles, validation outputs, and a `BUILD_MANIFEST.md`.
 - Catch common PBIP, TMDL, PBIR, model, visual reference, layout, and privacy issues before opening the project in Power BI Desktop.
+- Avoid common Desktop-only failures by requiring refresh/load checks, row-count checks, live DAX smoke tests where tooling exists, and screenshot proof before claiming Desktop verification.
 
 This is most useful when you want actual Power BI project artifacts on disk, not just advice about dashboard design or DAX syntax.
 
@@ -77,7 +81,7 @@ It uses three status labels:
 
 - `DRAFT`: artifacts exist, but at least one required check was unavailable, skipped, incomplete, or failed.
 - `VALIDATED`: deterministic checks passed, including lint, schema or structure checks, model checks, report references, layout, and privacy checks.
-- `DESKTOP_VERIFIED`: the project is `VALIDATED` and was also opened or loaded by a supported tool with at least one report page and visual rendered.
+- `DESKTOP_VERIFIED`: the project is `VALIDATED` and was also opened or loaded by a supported tool with data refresh/load state known, expected row counts present, live DAX smoke passing where tooling exists, and at least one report page and visual rendered.
 
 If Power BI Desktop, Fabric, XMLA, TOM, Tabular Editor, or another loader is unavailable, the skill should say so rather than implying the artifact was fully verified.
 
@@ -89,7 +93,7 @@ The repository includes a deterministic lint script:
 python scripts/powerbi_lint.py <project-or-version-root> --format json --output <validation/powerbi_lint.json>
 ```
 
-The linter checks project shape, core JSON files, TMDL presence, PBIR/PBIR-Legacy structure, visual references where possible, layout overlaps, path limits, excluded cache/settings files, and common privacy risks.
+The linter checks project shape, core JSON files, TMDL presence, generated M red flags, measure collisions/metadata pollution, PBIR/PBIR-Legacy structure, visual references where possible, empty reports, layout overlaps, report density, path limits, excluded cache/settings files, stale validation artifacts, and privacy risks.
 
 On Windows, the repository also includes a Power BI Desktop smoke-test script:
 
@@ -97,7 +101,7 @@ On Windows, the repository also includes a Power BI Desktop smoke-test script:
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/powerbi_desktop_smoke.ps1 -ReportPath <project.pbip-or-report.pbix> -OutputDir <validation-dir>
 ```
 
-The smoke test opens Power BI Desktop, checks UI text and recent trace logs for blocking load/render errors, and writes a JSON result. It also captures a screenshot of the primary screen, so run it in a clean desktop session when screenshots may be reviewed or shared.
+The smoke test opens Power BI Desktop, checks UI text and recent trace logs for blocking load/render errors, writes a JSON result, and captures a screenshot from the target Desktop window handle when possible. If Windows cannot capture the window directly, the script records the fallback screenshot method in JSON.
 
 Basic regression checks:
 
@@ -106,9 +110,10 @@ python -m py_compile scripts/powerbi_lint.py
 python scripts/powerbi_lint.py tests/fixtures/valid_legacy_pbip --format json
 python scripts/powerbi_lint.py tests/fixtures/measure_column_collision --format json
 python scripts/powerbi_lint.py tests/fixtures/mismatched_report_storage --format json
+python scripts/powerbi_lint.py tests/fixtures/m_and_measure_lint_failures --format json
 ```
 
-The valid fixture should pass. The collision and mismatched-storage fixtures should fail with the expected lint finding codes.
+The valid fixture should pass. The collision, mismatched-storage, and M/measure failure fixtures should fail with the expected lint finding codes.
 
 ## Repository Contents
 
@@ -157,7 +162,7 @@ Review generated artifacts before publishing them or committing them to a shared
 - Directly authored PBIR can be schema-valid but still fail Desktop rendering without a Desktop/Fabric-created baseline.
 - Some validations require external Microsoft or Power BI tooling that may not be installed locally.
 - Power BI file formats and Fabric Git behavior change over time; compatibility-sensitive work should recheck current Microsoft documentation.
-- The skill does not publish reports, configure gateways, create credentials, or replace business review of model logic and metrics.
+- The skill does not publish reports, configure gateways, create credentials, assign workspace/app permissions, apply sensitivity labels, or replace business review of model logic and metrics.
 
 ## Project Maintainers
 

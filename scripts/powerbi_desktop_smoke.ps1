@@ -199,6 +199,78 @@ function Save-Screenshot {
     }
 }
 
+function Save-WindowScreenshot {
+    param(
+        [System.Diagnostics.Process]$Process,
+        [string]$Path
+    )
+
+    if (-not $Process.MainWindowHandle -or $Process.MainWindowHandle -eq [IntPtr]::Zero) {
+        Save-Screenshot -Path $Path
+        return "screen_fallback_no_window"
+    }
+
+    Add-Type -AssemblyName System.Drawing
+    if (-not ("WindowCapture" -as [type])) {
+        Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+
+public static class WindowCapture {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [DllImport("user32.dll")]
+    public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
+}
+"@
+    }
+
+    $rect = New-Object WindowCapture+RECT
+    if (-not [WindowCapture]::GetWindowRect($Process.MainWindowHandle, [ref]$rect)) {
+        Save-Screenshot -Path $Path
+        return "screen_fallback_get_window_rect_failed"
+    }
+
+    $width = $rect.Right - $rect.Left
+    $height = $rect.Bottom - $rect.Top
+    if ($width -le 0 -or $height -le 0) {
+        Save-Screenshot -Path $Path
+        return "screen_fallback_empty_window"
+    }
+
+    $bitmap = New-Object System.Drawing.Bitmap $width, $height
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    $hdc = $graphics.GetHdc()
+    $printed = $false
+    try {
+        $printed = [WindowCapture]::PrintWindow($Process.MainWindowHandle, $hdc, 2)
+    } finally {
+        $graphics.ReleaseHdc($hdc)
+        $graphics.Dispose()
+    }
+
+    try {
+        if ($printed) {
+            $bitmap.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
+            return "window_print"
+        }
+    } finally {
+        $bitmap.Dispose()
+    }
+
+    Save-Screenshot -Path $Path
+    return "screen_fallback_print_window_failed"
+}
+
 $resolvedReport = Resolve-Path -LiteralPath $ReportPath
 $reportItem = Get-Item -LiteralPath $resolvedReport.Path
 if ($reportItem.PSIsContainer) {
@@ -219,6 +291,7 @@ $logRoots = @(Get-PowerBILogRoots)
 $process = $null
 $windowText = @()
 $uiFindings = @()
+$screenshotMethod = "not_attempted"
 $status = "UNKNOWN"
 $blockingPatterns = @(
     "unable to open",
@@ -288,8 +361,11 @@ try {
     $screenshotPath = Join-Path $OutputDir "powerbi_desktop_smoke.png"
     if ($process -and -not $process.HasExited) {
         Set-ProcessForeground -Process $process
+        $screenshotMethod = Save-WindowScreenshot -Process $process -Path $screenshotPath
+    } else {
+        Save-Screenshot -Path $screenshotPath
+        $screenshotMethod = "screen_no_process"
     }
-    Save-Screenshot -Path $screenshotPath
 
     $logFindings = @(Get-RecentPowerBILogFindings -Since $startedAt -Roots $logRoots)
     $blockingLogFindings = @($logFindings | Where-Object { $blockingRegex.IsMatch($_.text) })
@@ -314,7 +390,9 @@ try {
         processId = if ($process) { $process.Id } else { $null }
         processExited = if ($process) { $process.HasExited } else { $null }
         mainWindowTitle = if ($process -and -not $process.HasExited) { $process.MainWindowTitle } else { $null }
+        mainWindowHandle = if ($process -and -not $process.HasExited) { $process.MainWindowHandle.ToString() } else { $null }
         screenshotPath = $screenshotPath
+        screenshotMethod = $screenshotMethod
         logRoots = $logRoots
         uiFindings = $uiFindings
         logFindings = $logFindings

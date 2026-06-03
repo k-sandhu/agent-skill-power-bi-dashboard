@@ -3,8 +3,9 @@
 
 This script intentionally avoids Power BI Desktop automation. It checks file
 presence, JSON shape, PBIR/PBIR-Legacy structure, static TMDL symbols, visual
-references where possible, measure/column collisions, layout overlap, theme
-metadata, and privacy risks.
+references where possible, generated Power Query M red flags, measure/column
+collisions, measure metadata pollution, layout overlap, report density, theme
+metadata, stale validation artifacts, and privacy risks.
 """
 
 from __future__ import annotations
@@ -30,6 +31,12 @@ SECRET_PATTERNS = [
     r"SharedAccessKey\s*=",
 ]
 
+PII_PATTERNS = [
+    ("email", r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b"),
+    ("us_ssn", r"\b\d{3}-\d{2}-\d{4}\b"),
+    ("credit_card_like", r"\b(?:\d[ -]*?){13,19}\b"),
+]
+
 PBIR_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 TEXT_PROJECT_SUFFIXES = {".json", ".tmdl", ".pbip", ".pbir", ".pbism", ".bim"}
 FABRIC_GIT_MAX_PATH = 250
@@ -39,12 +46,31 @@ PBIR_SERVICE_MAX_REPORT_SIZE = 300 * 1024 * 1024
 PBIR_SERVICE_MAX_RESOURCE_FILES = 1000
 PBIR_SERVICE_MAX_PAGES = 1000
 PBIR_SERVICE_MAX_VISUALS_PER_PAGE = 1000
+GENERATED_REPORT_VISUAL_DENSITY_WARN_THRESHOLD = 12
 
 UNSUPPORTED_TMDL_PATTERNS = [
     ("relationship cardinality", re.compile(r"^\s*cardinality\s*:", re.MULTILINE)),
     ("culture contentType", re.compile(r"^\s*contentType\s*:", re.MULTILINE)),
     ("direct table description", re.compile(r"^table\s+.+\n(?:\t.+\n)*\tdescription\s*:", re.MULTILINE)),
 ]
+
+M_SUSPICIOUS_DOUBLE_INDEX_PATTERN = re.compile(r"(?:\w+|\]|\))\s*\{\{\s*\d+\s*\}\}")
+M_FUNCTIONS_TO_VALIDATE = {
+    "Table.SelectColumns": {
+        "min_args": 2,
+        "preferred_list_args": (1,),
+    },
+    "Table.TransformColumnTypes": {
+        "min_args": 2,
+        "list_args": (1,),
+        "nested_list_args": (1,),
+    },
+    "Table.ExpandTableColumn": {
+        "min_args": 3,
+        "list_args": (2,),
+    },
+}
+MEASURE_METADATA_TOKENS = ("formatString:", "displayFolder:", "description:", "SYNTAXERROR")
 
 
 @dataclass
@@ -64,6 +90,7 @@ class LintContext:
     symbol_paths: dict[str, Path] = field(default_factory=dict)
     query_groups: dict[str, Path] = field(default_factory=dict)
     query_group_refs: list[tuple[str, Path, str]] = field(default_factory=list)
+    measure_expressions: list[tuple[str, str, str, Path]] = field(default_factory=list)
 
     def error(self, code: str, message: str, path: Path | str | None = None) -> None:
         self.findings.append(Finding("ERROR", code, message, str(path) if path is not None else None))
@@ -211,6 +238,7 @@ def lint_tmdl_file(ctx: LintContext, path: Path) -> None:
     for name, pattern in UNSUPPORTED_TMDL_PATTERNS:
         if pattern.search(text):
             ctx.error("unsupported_tmdl_property", f"Unsupported or risky Desktop TMDL property found: {name}.", path)
+    lint_power_query_m(ctx, text, path)
     collect_query_group_metadata(ctx, text, path)
     table_match = re.search(r"^table\s+('([^']+)'|([^\s]+))", text, re.MULTILINE)
     if table_match:
@@ -219,10 +247,186 @@ def lint_tmdl_file(ctx: LintContext, path: Path) -> None:
         ctx.symbol_paths.setdefault(table_name, path)
         for column in re.finditer(r"^\s*column\s+('([^']+)'|([^\s]+))", text, re.MULTILINE):
             table_symbols["columns"].add(column.group(2) or column.group(3))
-        for measure in re.finditer(r"^\s*measure\s+('([^']+)'|([^=]+?))\s*=", text, re.MULTILINE):
-            table_symbols["measures"].add((measure.group(2) or measure.group(3)).strip())
+        for measure in re.finditer(r"^\s*measure\s+('([^']+)'|([^=]+?))\s*=\s*(.*)$", text, re.MULTILINE):
+            measure_name = (measure.group(2) or measure.group(3)).strip()
+            expression = measure.group(4).strip()
+            table_symbols["measures"].add(measure_name)
+            ctx.measure_expressions.append((table_name, measure_name, expression, path))
+            lint_measure_expression(ctx, table_name, measure_name, expression, path)
         if "partition " not in text:
             ctx.warn("table_missing_partition", "Table TMDL does not contain a partition expression.", path)
+
+
+def lint_power_query_m(ctx: LintContext, text: str, path: Path) -> None:
+    if "partition " not in text and not any(function in text for function in M_FUNCTIONS_TO_VALIDATE):
+        return
+    if M_SUSPICIOUS_DOUBLE_INDEX_PATTERN.search(text):
+        ctx.error(
+            "power_query_suspicious_double_index",
+            "Power Query M contains a suspicious double-brace row/index expression such as Column{{0}}; use a single row selector like Table{0} or a valid list literal.",
+            path,
+        )
+    for function_name, rule in M_FUNCTIONS_TO_VALIDATE.items():
+        for call_text, start in extract_function_calls(text, function_name):
+            if not call_text.endswith(")"):
+                ctx.error("power_query_malformed_function_call", f"{function_name} call appears to have unbalanced parentheses.", path)
+                continue
+            args = split_top_level_args(call_text[len(function_name) + 1 : -1])
+            if len(args) < rule["min_args"]:
+                ctx.error(
+                    "power_query_malformed_function_call",
+                    f"{function_name} call has {len(args)} top-level argument(s); expected at least {rule['min_args']}.",
+                    path,
+                )
+                continue
+            if any(not arg.strip() for arg in args):
+                ctx.error("power_query_malformed_function_call", f"{function_name} call contains an empty top-level argument.", path)
+            for index in rule.get("list_args", ()):
+                if index < len(args) and not args[index].lstrip().startswith("{"):
+                    ctx.error(
+                        "power_query_expected_list_argument",
+                        f"{function_name} argument {index + 1} should be a list expression for Desktop-compatible generated M.",
+                        path,
+                    )
+            for index in rule.get("preferred_list_args", ()):
+                if index < len(args) and not args[index].lstrip().startswith("{"):
+                    ctx.warn(
+                        "power_query_prefer_list_argument",
+                        f"{function_name} argument {index + 1} is not a list expression; generated M should use an explicit column list for reviewability.",
+                        path,
+                    )
+            for index in rule.get("nested_list_args", ()):
+                if index < len(args):
+                    compact = re.sub(r"\s+", "", args[index])
+                    if not compact.startswith("{{"):
+                        ctx.error(
+                            "power_query_expected_nested_list_argument",
+                            f"{function_name} argument {index + 1} should be a nested list such as {{ {{\"Column\", type text}} }}.",
+                            path,
+                        )
+            if has_unbalanced_delimiters(call_text):
+                ctx.error("power_query_unbalanced_delimiters", f"{function_name} call has unbalanced delimiters.", path)
+            ctx.metrics["power_query_checked_calls"] = ctx.metrics.get("power_query_checked_calls", 0) + 1
+
+
+def extract_function_calls(text: str, function_name: str) -> list[tuple[str, int]]:
+    calls: list[tuple[str, int]] = []
+    search_from = 0
+    needle = function_name + "("
+    while True:
+        start = text.find(needle, search_from)
+        if start == -1:
+            return calls
+        index = start + len(needle)
+        depth = 1
+        in_string = False
+        while index < len(text):
+            char = text[index]
+            if in_string:
+                if char == '"':
+                    if index + 1 < len(text) and text[index + 1] == '"':
+                        index += 2
+                        continue
+                    in_string = False
+                index += 1
+                continue
+            if char == '"':
+                in_string = True
+            elif char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    calls.append((text[start : index + 1], start))
+                    search_from = index + 1
+                    break
+            index += 1
+        else:
+            calls.append((text[start:], start))
+            search_from = len(text)
+
+
+def split_top_level_args(text: str) -> list[str]:
+    args: list[str] = []
+    current: list[str] = []
+    stack: list[str] = []
+    pairs = {"(": ")", "{": "}", "[": "]"}
+    closing = set(pairs.values())
+    in_string = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if in_string:
+            current.append(char)
+            if char == '"':
+                if index + 1 < len(text) and text[index + 1] == '"':
+                    current.append(text[index + 1])
+                    index += 2
+                    continue
+                in_string = False
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+        elif char in pairs:
+            stack.append(pairs[char])
+        elif char in closing:
+            if stack and stack[-1] == char:
+                stack.pop()
+        elif char == "," and not stack:
+            args.append("".join(current).strip())
+            current = []
+            index += 1
+            continue
+        current.append(char)
+        index += 1
+    args.append("".join(current).strip())
+    return args
+
+
+def has_unbalanced_delimiters(text: str) -> bool:
+    stack: list[str] = []
+    pairs = {"(": ")", "{": "}", "[": "]"}
+    closing = set(pairs.values())
+    in_string = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if in_string:
+            if char == '"':
+                if index + 1 < len(text) and text[index + 1] == '"':
+                    index += 2
+                    continue
+                in_string = False
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+        elif char in pairs:
+            stack.append(pairs[char])
+        elif char in closing:
+            if not stack or stack.pop() != char:
+                return True
+        index += 1
+    return in_string or bool(stack)
+
+
+def lint_measure_expression(ctx: LintContext, table_name: str, measure_name: str, expression: str, path: Path) -> None:
+    label = f"{table_name}.{measure_name}"
+    if not expression:
+        ctx.error(
+            "measure_expression_not_single_line",
+            f"Measure {label!r} has no expression after '='. For Desktop-compatible generated TMDL, serialize DAX on the same line as the measure declaration.",
+            path,
+        )
+        return
+    for token in MEASURE_METADATA_TOKENS:
+        if token in expression:
+            ctx.error(
+                "measure_expression_metadata_pollution",
+                f"Measure {label!r} expression contains metadata token {token!r}; Desktop may interpret TMDL metadata as DAX.",
+                path,
+            )
 
 
 def collect_query_group_metadata(ctx: LintContext, text: str, path: Path) -> None:
@@ -325,6 +529,50 @@ def check_measure_column_collisions(ctx: LintContext) -> None:
             )
 
 
+def check_measure_references(ctx: LintContext) -> None:
+    measure_names = {
+        measure.lower()
+        for symbols in ctx.symbols.values()
+        for measure in symbols["measures"]
+    }
+    for table, measure, expression, path in ctx.measure_expressions:
+        for table_name, object_name in find_dax_table_references(expression):
+            symbols = ctx.symbols.get(table_name)
+            if symbols is None:
+                ctx.warn("dax_ref_unknown_table", f"Measure {table}.{measure!r} references unknown table {table_name!r}.", path)
+                continue
+            if object_name not in symbols["columns"] and object_name not in symbols["measures"]:
+                ctx.warn(
+                    "dax_ref_unknown_object",
+                    f"Measure {table}.{measure!r} references {table_name}[{object_name}], which is not present in static TMDL symbols.",
+                    path,
+                )
+        for measure_ref in find_unqualified_measure_references(expression):
+            if measure_ref.lower() not in measure_names:
+                ctx.warn("dax_ref_unknown_measure", f"Measure {table}.{measure!r} references unknown measure [{measure_ref}].", path)
+
+
+def find_dax_table_references(expression: str) -> list[tuple[str, str]]:
+    refs: list[tuple[str, str]] = []
+    pattern = re.compile(r"(?:'((?:[^']|'')+)'|([A-Za-z_][A-Za-z0-9_ ]*))\[([^\]]+)\]")
+    for match in pattern.finditer(expression):
+        table_name = (match.group(1) or match.group(2) or "").replace("''", "'").strip()
+        object_name = match.group(3).strip()
+        if table_name and object_name:
+            refs.append((table_name, object_name))
+    return refs
+
+
+def find_unqualified_measure_references(expression: str) -> list[str]:
+    refs: list[str] = []
+    for match in re.finditer(r"\[([^\]]+)\]", expression):
+        before = expression[: match.start()].rstrip()
+        if before.endswith("'") or re.search(r"[A-Za-z0-9_]\s*$", before):
+            continue
+        refs.append(match.group(1).strip())
+    return refs
+
+
 def validate_report_storage_shape(
     ctx: LintContext,
     report_dir: Path,
@@ -412,9 +660,21 @@ def lint_folder_pbir(ctx: LintContext, report_dir: Path) -> None:
                 lint_json_query_refs(ctx, visual, visual_json_path)
         if page_visual_count > PBIR_SERVICE_MAX_VISUALS_PER_PAGE:
             ctx.error("pbir_visual_limit_exceeded", "PBIR service limit is 1,000 visuals per page.", page_dir)
+        elif page_visual_count > GENERATED_REPORT_VISUAL_DENSITY_WARN_THRESHOLD:
+            ctx.warn(
+                "pbir_page_visual_density_high",
+                f"Page {page_name!r} has {page_visual_count} visuals; generated reports should document the performance/design reason for dense pages.",
+                page_dir,
+            )
     lint_pbir_page_bindings(ctx, definition)
     ctx.metrics["pbir_pages"] = len(page_order)
     ctx.metrics["pbir_visuals"] = visual_count
+    if visual_count == 0:
+        ctx.warn(
+            "report_has_no_visuals",
+            "Report has pages but no visuals. This is only acceptable for an explicitly model-only deliverable or empty template.",
+            report_dir,
+        )
 
 
 def lint_pbir_object_name(ctx: LintContext, name: str, path: Path, label: str) -> None:
@@ -563,6 +823,18 @@ def lint_legacy_report(ctx: LintContext, report_path: Path) -> None:
         containers = section.get("visualContainers") if isinstance(section, dict) else None
         if isinstance(containers, list) and len(containers) > PBIR_SERVICE_MAX_VISUALS_PER_PAGE:
             ctx.error("legacy_visual_limit_exceeded", f"PBIR service limit is 1,000 visuals per page; section {section_index} exceeds it.", report_path)
+        elif isinstance(containers, list) and len(containers) > GENERATED_REPORT_VISUAL_DENSITY_WARN_THRESHOLD:
+            ctx.warn(
+                "legacy_page_visual_density_high",
+                f"Section {section_index} has {len(containers)} visuals; generated reports should document the performance/design reason for dense pages.",
+                report_path,
+            )
+    if visual_count == 0:
+        ctx.warn(
+            "report_has_no_visuals",
+            "Report has pages but no visuals. This is only acceptable for an explicitly model-only deliverable or empty template.",
+            report_path,
+        )
 
 
 def lint_legacy_visual_container(ctx: LintContext, report_path: Path, section_index: int, visual_index: int, container: Any) -> None:
@@ -685,6 +957,7 @@ def rectangles_overlap(left: dict[str, float], right: dict[str, float]) -> bool:
 
 def privacy_scan(ctx: LintContext) -> None:
     patterns = [(pattern, re.compile(pattern, re.IGNORECASE)) for pattern in SECRET_PATTERNS]
+    pii_patterns = [(label, re.compile(pattern, re.IGNORECASE)) for label, pattern in PII_PATTERNS]
     for path in ctx.root.rglob("*"):
         if not path.is_file():
             continue
@@ -699,6 +972,67 @@ def privacy_scan(ctx: LintContext) -> None:
         for label, pattern in patterns:
             if pattern.search(text):
                 ctx.error("privacy_secret_pattern", f"Potential secret pattern found: {label}", path)
+        for label, pattern in pii_patterns:
+            if pattern.search(text):
+                ctx.warn("privacy_pii_pattern", f"Potential persisted PII pattern found: {label}", path)
+
+
+def lint_validation_artifacts(ctx: LintContext) -> None:
+    validation_dir = ctx.root / "validation"
+    if not validation_dir.exists():
+        return
+    desktop_smoke = validation_dir / "powerbi_desktop_smoke.json"
+    open_validation = validation_dir / "open_validation.json"
+    dax_execution = validation_dir / "dax_execution_smoke.json"
+    dax_validation = validation_dir / "dax_validation.json"
+    manifest = ctx.root / "BUILD_MANIFEST.md"
+
+    if desktop_smoke.exists():
+        smoke_data = safe_read_json(desktop_smoke)
+        if not open_validation.exists():
+            ctx.warn("open_validation_missing", "Desktop smoke output exists but validation/open_validation.json is missing.", desktop_smoke)
+        else:
+            warn_if_stale(ctx, open_validation, desktop_smoke, "open_validation_stale", "open_validation.json is older than the Desktop smoke output.")
+            open_data = safe_read_json(open_validation)
+            if isinstance(smoke_data, dict) and str(smoke_data.get("status", "")).upper() == "PASS" and contains_not_run(open_data):
+                ctx.warn("open_validation_not_run_after_smoke_pass", "Desktop smoke passed but open_validation.json still contains NOT RUN/NOT_RUN.", open_validation)
+
+    screenshot_files = list(validation_dir.glob("*.png"))
+    for screenshot in screenshot_files:
+        if open_validation.exists():
+            warn_if_stale(ctx, open_validation, screenshot, "open_validation_stale", "open_validation.json is older than a validation screenshot.")
+
+    if dax_execution.exists():
+        if not dax_validation.exists():
+            ctx.warn("dax_validation_missing", "DAX execution smoke output exists but validation/dax_validation.json is missing.", dax_execution)
+        else:
+            warn_if_stale(ctx, dax_validation, dax_execution, "dax_validation_stale", "dax_validation.json is older than dax_execution_smoke.json.")
+            dax_data = safe_read_json(dax_validation)
+            if contains_not_run(dax_data):
+                ctx.warn("dax_validation_not_run_after_execution", "DAX execution smoke output exists but dax_validation.json still contains NOT RUN/NOT_RUN.", dax_validation)
+
+    if manifest.exists():
+        for artifact in validation_dir.glob("*.json"):
+            warn_if_stale(ctx, manifest, artifact, "manifest_stale", "BUILD_MANIFEST.md is older than a validation JSON artifact.")
+
+
+def warn_if_stale(ctx: LintContext, target: Path, source: Path, code: str, message: str) -> None:
+    try:
+        if target.stat().st_mtime + 1 < source.stat().st_mtime:
+            ctx.warn(code, message, target)
+    except OSError:
+        return
+
+
+def contains_not_run(data: Any) -> bool:
+    if isinstance(data, dict):
+        return any(contains_not_run(value) for value in data.values())
+    if isinstance(data, list):
+        return any(contains_not_run(item) for item in data)
+    if isinstance(data, str):
+        normalized = data.upper().replace(" ", "_")
+        return "NOT_RUN" in normalized
+    return False
 
 
 def lint_project_support_files(ctx: LintContext) -> None:
@@ -795,7 +1129,9 @@ def lint_project(root: Path) -> dict[str, Any]:
             # lint_report also lints semantic model after resolving datasetReference.
             lint_report(ctx, report_dir)
     check_measure_column_collisions(ctx)
+    check_measure_references(ctx)
     privacy_scan(ctx)
+    lint_validation_artifacts(ctx)
     errors = [finding for finding in ctx.findings if finding.level == "ERROR"]
     warnings = [finding for finding in ctx.findings if finding.level == "WARN"]
     status = "FAIL" if errors else "WARN" if warnings else "PASS"

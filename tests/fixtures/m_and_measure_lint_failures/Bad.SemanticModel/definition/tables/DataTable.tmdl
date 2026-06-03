@@ -1,0 +1,17 @@
+table DataTable
+	column ValueA
+		dataType: int64
+		summarizeBy: none
+
+	measure 'Bad Measure' = SUM('DataTable'[ValueA]) + formatString:
+		formatString: #,0
+
+	partition DataTable = m
+		mode: import
+		source =
+				let
+					Source = #table({"ValueA"}, {{1}}),
+					BadIndex = Source{{0}},
+					Changed = Table.TransformColumnTypes(Source, {{"ValueA", Int64.Type})
+				in
+					Changed

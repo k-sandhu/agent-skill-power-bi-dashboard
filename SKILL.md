@@ -35,19 +35,32 @@ Treat these as hard rules:
 - Ask the user what data source to use unless the prompt already answers it. Offer: mock data, existing local file/folder, web/API source, database/source connector, or existing PBIP/model/report.
 - Embed the chosen source in Power Query M inside the semantic model partitions. Use `File.Contents`, `Folder.Files`, `Web.Contents`, `Csv.Document`, `Excel.Workbook`, `Json.Document`, or the appropriate connector pattern for the selected source.
 - Do not embed secrets, passwords, tokens, private keys, or credential-bearing connection strings in Power Query M, PBIR, TMDL, manifests, logs, validation files, or sample data.
+- Prefer build-time local extracts, checked-in sample files, or generated CSVs for demo dashboards. Use live web/API refresh only when the user explicitly requests live refresh or the deliverable requires it.
 - Author TMDL for semantic models and use the smallest Desktop-compatible metadata surface unless a TOM/TMDL loader proves richer metadata works.
 - Do not create measures with names that collide with model column names. Rename the measure or column and update DAX/report visual references before attempting Desktop/Open validation.
 - Prefer PBIR folder format when starting from a Power BI Desktop/Fabric-created PBIR project or template. For from-scratch Desktop-rendered reports, use an existing Desktop/Fabric-generated PBIR template when available; otherwise disclose render risk before creating report metadata from scratch.
 - Keep PBIR-Legacy support for repair and compatibility work, but do not present it as the modern editable report format. Microsoft documents PBIR as the source-control-friendly editable report format.
 - Never treat JSON schema validation as proof that Power BI Desktop will render the report. Desktop/Fabric/open validation is a separate gate.
 - Never claim `VALIDATED` unless every required deterministic validator passes and every unavailable external validator is explicitly marked `NOT RUN`.
-- Never claim `DESKTOP_VERIFIED` unless Power BI Desktop, Fabric, XMLA/TOM tooling, or another supported loader accepts the artifact and at least one report page and visual renders.
+- Never claim `DESKTOP_VERIFIED` unless Power BI Desktop, Fabric, XMLA/TOM tooling, or another supported loader accepts the artifact, imported data has been refreshed or proven loaded, key table row counts are nonzero where expected, live DAX smoke tests pass for every non-diagnostic measure where execution tooling is available, and at least one report page and visual renders with a process-bound screenshot or equivalent visual proof.
+- When local Power BI Desktop is installed and the target is a Desktop PBIP/PBIR/PBIX deliverable, Desktop open validation is mandatory unless the user explicitly opts out. If it is skipped, unavailable, or fails, report that validation as `NOT RUN` or `FAIL` and cap the status below `DESKTOP_VERIFIED`.
 - Never guess report visual type strings. For PBIR, use visual types present in current Microsoft schemas or Desktop/Fabric-generated examples. For PBIR-Legacy, use only known native visual type strings from Desktop-generated examples or proven fixtures and record that public schemas do not enumerate them.
 - Never copy PBIR metadata shapes across schema versions. Validate each generated or modified file against its own `$schema`, including version-sensitive fields such as `reportVersionAtImport`.
 - Never validate TMDL as JSON. Validate TMDL through a TOM/TMDL-capable parser or loader when available, and run static lint checks when unavailable.
+- For generated Desktop-targeted TMDL, serialize measure DAX expressions on the same `measure ... = ...` line unless a real TMDL serializer or Desktop-generated fixture proves the multi-line form. Static checks must reject expressions polluted with TMDL metadata tokens such as `formatString:`, `displayFolder:`, `description:`, or `SYNTAXERROR`.
 - Preserve unknown-but-valid report files when editing existing projects.
 - Prefer normal tracked edits when the workspace is under version control. If there is no VCS or the user wants snapshots, confirm or state the versioning plan and write to `vN` folders.
 - Write instructions and artifacts so any AI agent harness can follow them. Avoid relying on harness-specific behavior except for that harness's normal file-edit, shell, and browser tools.
+
+## Coverage Map
+
+Treat a Power BI report build as a full lifecycle, not just file generation. Cover these domains unless the user narrows the task:
+
+- Requirements and usage: audience, business questions, KPIs, metric definitions, source mode, grain, page inventory, interaction expectations, deployment target, refresh cadence, security/RLS, accessibility, and performance constraints.
+- Data and semantic model: source extraction or connection, Power Query M, profiling, date coverage, referential integrity, star schema, relationships, date table, DAX measures, metadata, and BPA checks.
+- Report experience: page layout, visual selection, slicers, cross-filter behavior, drillthrough, tooltip pages, bookmarks, buttons/navigation, mobile layout when requested, themes/branding, conditional formatting, alt text, tab order, and privacy-safe persisted states.
+- Runtime validation: deterministic lint, schema/structure validation, TMDL/TOM validation where available, refresh/load, row counts, live DAX smoke, Desktop/Fabric render proof, screenshots, and validation artifact freshness.
+- Handoff and operations: manifest, validation outputs, latest-version pointer, first-open prompts, credential/gateway notes, publishing path, Fabric Git/API constraints, known limitations, and next actions.
 
 ## Build Workflow
 
@@ -90,7 +103,7 @@ Use only these labels:
 
 - `DRAFT`: files were created or edited, but one or more required validators were unavailable, incomplete, skipped, or failed.
 - `VALIDATED`: all required deterministic schema, lint, TMDL-static/TOM, DAX dependency, referential integrity, BPA critical, visual reference, privacy, and layout checks passed; open/Desktop validation may still be `NOT RUN`.
-- `DESKTOP_VERIFIED`: `VALIDATED` plus the PBIP/model/report was opened or loaded successfully by a supported loader and at least one report page and visual rendered.
+- `DESKTOP_VERIFIED`: `VALIDATED` plus the PBIP/model/report was opened or loaded successfully by a supported loader, refresh/load state and expected row counts were verified, live DAX smoke passed where execution tooling was available, live measure metadata was clean where inspectable, and at least one report page and visual rendered with process-bound screenshot or equivalent visual proof.
 
 ## Validator Detection
 
@@ -104,6 +117,7 @@ Before building, detect and record:
 - Project hygiene checks: UTF-8 without BOM, path and file-size limits, `.pbi` cache/settings exclusions, PBIR object naming, `pageBinding.name` uniqueness, active page, bookmark references, custom visual assets, and Fabric `.platform` consistency.
 - TMDL-capable tooling: Microsoft.AnalysisServices.Tabular `TmdlSerializer`, Tabular Editor CLI, TOM/AMO, XMLA/Fabric, or equivalent.
 - DAX parse and dependency validation through TOM, Tabular Editor, XMLA, Power BI Desktop local model, Fabric tooling, or equivalent.
+- Power BI Desktop local model tooling: local Analysis Services port discovery, ADOMD query capability for row counts and DAX smoke tests, TOM/AMO refresh/admin capability, Tabular Editor or installed TOM DLLs, and NuGet fallback for `Microsoft.AnalysisServices.retail.amd64` when local tooling is missing.
 - BPA engine: Tabular Editor BPA, Fabric semantic-link BPA, or explicitly implemented static rule engine.
 - Open/load tooling: Power BI Desktop, Fabric workspace load, XMLA endpoint, TOM loader, or equivalent.
 
@@ -130,12 +144,13 @@ Required top-level deliverables normally include:
 - `validation/`
 - `.gitignore`
 - `BUILD_MANIFEST.md`
+- `LATEST_VALIDATED.md` or `LATEST.txt` when versioned output folders exist, identifying the latest usable version and any superseded versions.
 
 ## Bundled Helpers
 
 Use `scripts/powerbi_lint.py` before reporting completion for deterministic file/key/reference checks. Use `scripts/powerbi_report_helpers.py` only for fragile PBIR/PBIR-Legacy JSON-shape utilities and validation helpers. Keep the authored Power BI files as the primary artifacts.
 
-On Windows, use `scripts/powerbi_desktop_smoke.ps1` for local Desktop open validation when Power BI Desktop is installed. It opens a `.pbip`, `.pbir`, or `.pbix`, checks the Desktop UI and recent trace files for blocking load/render errors, captures a screenshot, and can attempt a best-effort refresh through the UI. Treat its result as a smoke test, not a substitute for deterministic lint/schema/TMDL/DAX validation.
+On Windows, use `scripts/powerbi_desktop_smoke.ps1` for local Desktop open validation when Power BI Desktop is installed. It opens a `.pbip`, `.pbir`, or `.pbix`, checks the Desktop UI and recent trace files for blocking load/render errors, captures a process-bound screenshot when possible with fallback method recorded, and can attempt a best-effort refresh through the UI. Treat its result as a smoke test, not a substitute for deterministic lint/schema/TMDL/DAX validation.
 
 ## Reported Output
 
@@ -150,6 +165,7 @@ End every build with:
 - BPA summary
 - privacy scan summary
 - Desktop/Open validation result
+- validation categories separated into `PASS`, `FAIL`, and `NOT RUN`; do not collapse unavailable checks into success wording
 - self-verification markdown table
 - actionable next steps
 

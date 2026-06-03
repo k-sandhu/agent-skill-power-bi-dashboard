@@ -10,6 +10,7 @@ Use this reference whenever the target is local Power BI Desktop, when choosing 
 - PBIR-Legacy Compatibility Structure
 - Legacy Visual Container Skeleton
 - Desktop-Compatible TMDL Notes
+- Desktop Runtime Validation
 - Error Triage
 - Validation Rule
 
@@ -178,6 +179,28 @@ For local Desktop drafts, emit a conservative TMDL subset:
 - Do not emit culture `contentType:`.
 - Do not emit direct table-level `description:` unless loader validation proves support.
 - Keep rich descriptions and synonyms in manifest or supported metadata when Desktop rejects them in TMDL.
+- For generated measure TMDL, prefer a single-line DAX expression after `measure <name> =`. Multi-line generated expressions can deserialize incorrectly if metadata lines are interpreted as part of the DAX expression; use a real serializer or Desktop-generated fixture before relying on multi-line forms.
+
+## Desktop Runtime Validation
+
+Desktop verification has multiple layers. Passing one does not prove the others:
+
+- Static PBIP/PBIR/TMDL lint proves file shape only.
+- Desktop open proves the artifact can be loaded.
+- Refresh/load and row counts prove imported data is present.
+- Live DAX execution proves measures parse and run against the loaded model.
+- Report screenshots prove the canvas renders visible pages and visuals.
+
+For local Desktop models, prefer this sequence:
+
+1. Open the exact deliverable `.pbip`, `.pbir`, or `.pbix` in Power BI Desktop.
+2. Discover the newest local Analysis Services workspace for the target Desktop process, including `msmdsrv.port.txt`.
+3. Use TOM `RequestRefresh(Full)` for refresh/admin operations when TOM is available. Modern Desktop tabular metadata models can reject XMLA `ProcessFull` with storage-engine metadata errors.
+4. Use ADOMD or equivalent query tooling for row counts and DAX smoke queries such as `EVALUATE ROW("Value", [Measure])`.
+5. Query DMV/TOM measure metadata and fail if live expressions contain `formatString:`, `displayFolder:`, `description:`, or `SYNTAXERROR`.
+6. Capture the report canvas by the target Power BI Desktop process/window handle. Foreground or primary-screen capture is fallback evidence only.
+
+If the environment lacks .NET SDK, NuGet CLI, Tabular Editor, or pbi-tools, try installed Power BI/TOM DLLs first, then a temporary NuGet download of `Microsoft.AnalysisServices.retail.amd64` when network access and policy allow it. Record the exact method and version in the manifest.
 
 ## Error Triage
 
@@ -189,6 +212,10 @@ For local Desktop drafts, emit a conservative TMDL subset:
 | Bookmark state disappears after copying | Copied bookmark references point to pages/visuals that do not exist in the target report | Copy dependent pages/visuals too, or remove/repair invalid bookmark references before Desktop save |
 | Desktop ignores external changes until restart | Desktop does not watch project files edited by external tools | Restart Desktop before judging whether external edits loaded |
 | External M edits disappear | `.pbi/unappliedChanges.json` existed and was applied, overwriting semantic model query metadata | Inspect or remove stale unapplied changes before external edits; document the risk in manifest |
+| `M Engine error: Token ',' expected.` | Generated Power Query M has malformed list/index/function-call syntax, often around double braces, row indexing, `Table.SelectColumns`, `Table.TransformColumnTypes`, or `Table.ExpandTableColumn` | Fix the generated M, run static M lint, then prove refresh through Desktop/TOM |
+| Cards show `(Blank)` or Desktop warns tables have incomplete/no data | Model metadata loaded but imported data was not refreshed or has zero rows | Refresh via TOM where possible, then run row-count queries against key fact and dimension tables |
+| XMLA `ProcessFull` returns a storage-engine metadata error | The Desktop model uses modern tabular metadata that should be refreshed through Tabular APIs | Use TOM `RequestRefresh(Full)` for refresh/admin operations and ADOMD for queries |
+| Measure returns `SYNTAXERROR` or DMV expression contains `formatString:` | TMDL measure expression serialization polluted the DAX expression with metadata lines | Re-serialize measures with Desktop-safe single-line DAX or a real TMDL serializer, then rerun live DAX smoke |
 | `Unsupported property - cardinality` | Relationship TMDL includes unsupported property | Remove `cardinality:` from `relationships.tmdl` |
 | `Unsupported property - contentType` | Culture TMDL includes unsupported property | Remove `contentType:` or omit culture file |
 | `Unsupported property - description` | TMDL description emitted in unsupported context | Remove direct unsupported description properties |
@@ -204,8 +231,12 @@ For local Desktop drafts, emit a conservative TMDL subset:
 Never promote a build to `DESKTOP_VERIFIED` unless Desktop or an equivalent supported loader proves:
 
 - the semantic model loads,
+- imported data is refreshed or proven loaded,
+- expected key table row counts are present,
+- live DAX smoke tests pass where execution tooling is available,
 - at least one report page is visible,
 - at least one visual renders,
+- screenshot evidence is bound to the target process/window or clearly labeled as fallback,
 - no blocking Desktop error appears.
 
 A model-only load is not Desktop report validation.
