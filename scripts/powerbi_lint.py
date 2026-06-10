@@ -227,9 +227,29 @@ def lint_semantic_model(ctx: LintContext, semantic_dir: Path | None) -> None:
     if not definition.exists():
         ctx.error("missing_tmdl_definition", "TMDL definition folder is missing.", definition)
         return
-    for name in ("database.tmdl", "model.tmdl", "relationships.tmdl"):
+    # Desktop omits relationships.tmdl entirely when a model has no relationships,
+    # so only database.tmdl and model.tmdl are required.
+    for name in ("database.tmdl", "model.tmdl"):
         if not (definition / name).exists():
             ctx.error("missing_tmdl_file", f"Required TMDL file {name} is missing.", definition / name)
+    lint_model_desktop_idiom(ctx, definition)
+    relationships_path = definition / "relationships.tmdl"
+    if relationships_path.exists():
+        try:
+            relationships_text = relationships_path.read_text(encoding="utf-8")
+        except Exception as exc:
+            ctx.error("tmdl_read_failed", f"Could not read TMDL file: {exc}", relationships_path)
+            relationships_text = None
+        if relationships_text is not None and not re.search(r"^\s*relationship\s+\S", relationships_text, re.MULTILINE):
+            # Observed on Desktop 2.155: a relationships.tmdl with no relationship
+            # objects (comments/blank only) makes Desktop silently abandon the whole
+            # project load and open a blank Untitled window instead.
+            ctx.error(
+                "empty_relationships_tmdl",
+                "relationships.tmdl contains no relationship objects; delete the file or define a relationship "
+                "(Desktop silently fails to load the project otherwise).",
+                relationships_path,
+            )
     table_files = sorted((definition / "tables").glob("*.tmdl")) if (definition / "tables").exists() else []
     if not table_files:
         ctx.error("missing_tmdl_tables", "TMDL tables folder has no table .tmdl files.", definition / "tables")
@@ -237,6 +257,66 @@ def lint_semantic_model(ctx: LintContext, semantic_dir: Path | None) -> None:
         lint_tmdl_file(ctx, tmdl_path)
     validate_query_group_refs(ctx)
     ctx.metrics["tmdl_table_files"] = len(table_files)
+
+
+def lint_model_desktop_idiom(ctx: LintContext, definition: Path) -> None:
+    """Check database.tmdl/model.tmdl against the Desktop-generated idiom.
+
+    Deviations here make Desktop 2.155 silently abandon the project load and
+    open a blank Untitled window with no error dialog, so each is an error.
+    """
+    database_path = definition / "database.tmdl"
+    if database_path.exists():
+        try:
+            database_text = database_path.read_text(encoding="utf-8")
+        except Exception:
+            database_text = ""
+        if database_text and not re.search(r"^\s*compatibilityLevel\s*:", database_text, re.MULTILINE):
+            ctx.error(
+                "database_missing_compatibility_level",
+                "database.tmdl has no compatibilityLevel; Desktop-generated projects always set one (e.g. 1567).",
+                database_path,
+            )
+
+    model_path = definition / "model.tmdl"
+    model_text = ""
+    if model_path.exists():
+        try:
+            model_text = model_path.read_text(encoding="utf-8")
+        except Exception:
+            model_text = ""
+    if model_text:
+        # Boolean model properties are single bare lines in TMDL; expanding one
+        # into an indented block (e.g. discourageImplicitMeasures with a nested
+        # 'discourageImplicitMeasures: true') is malformed.
+        for prop in ("discourageImplicitMeasures", "timeIntelligenceEnabled"):
+            if re.search(rf"^\t{prop}[ \t]*\r?\n\t\t+\S", model_text, re.MULTILINE):
+                ctx.error(
+                    "tmdl_boolean_property_as_block",
+                    f"model.tmdl declares {prop} as an indented block; write it as a single bare line.",
+                    model_path,
+                )
+        # model.tmdl must reference every table file; TMDL folder deserialization
+        # attaches children through these refs.
+        ref_names = set(re.findall(r"^ref table\s+(?:'([^']+)'|(\S+))\s*$", model_text, re.MULTILINE))
+        ref_names = {a or b for a, b in ref_names}
+        tables_dir = definition / "tables"
+        if tables_dir.exists():
+            for table_file in sorted(tables_dir.glob("*.tmdl")):
+                try:
+                    table_text = table_file.read_text(encoding="utf-8")
+                except Exception:
+                    continue
+                table_match = re.search(r"^table\s+(?:'([^']+)'|(\S+))", table_text, re.MULTILINE)
+                if not table_match:
+                    continue
+                table_name = table_match.group(1) or table_match.group(2)
+                if table_name not in ref_names:
+                    ctx.error(
+                        "model_missing_table_ref",
+                        f"model.tmdl has no 'ref table {table_name}' line for {table_file.name}.",
+                        model_path,
+                    )
 
 
 def lint_tmdl_file(ctx: LintContext, path: Path) -> None:

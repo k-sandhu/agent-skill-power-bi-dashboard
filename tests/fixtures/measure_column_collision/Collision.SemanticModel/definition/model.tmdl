@@ -2,4 +2,7 @@ model Model
 	culture: en-US
 	defaultPowerBIDataSourceVersion: powerBI_V3
 	discourageImplicitMeasures
-		discourageImplicitMeasures: true
+
+annotation __PBI_TimeIntelligenceEnabled = 0
+
+ref table DataTable

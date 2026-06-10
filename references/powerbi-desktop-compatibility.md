@@ -81,6 +81,7 @@ external edits before judging whether changes loaded.
 | Power Query privacy/firewall prompt | cross-privacy-boundary merge | Set privacy levels; avoid unsafe merges |
 | Save/open errors, long paths, synced folders | >260-char paths or OneDrive/SharePoint target | Short local output root |
 | Data loads but no report pages | wrong storage mode or wrong project opened | Check `definition.pbir` version vs files present; confirm the opened path |
+| Desktop opens a blank "Untitled" window instead of the project, no error dialog | model files break the Desktop TMDL idiom: a `relationships.tmdl` with no relationship objects, a boolean property written as an indented block, missing `ref table` lines, or `database.tmdl` without `compatibilityLevel` (each verified to cause this on Desktop 2.155) | Run `powerbi_lint.py` — it errors on all of these; align model files with the template idiom |
 
 ## Validation Rule
 
