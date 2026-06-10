@@ -6,12 +6,17 @@ modeling, layout, and visual selection should stay in the directly authored arti
 
 from __future__ import annotations
 
+import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
 
 PBIR_SCHEMA = "https://developer.microsoft.com/json-schemas/fabric/item/report/definitionProperties/2.0.0/schema.json"
+
+# Visual types with no field bindings; exempt from projections/prototypeQuery checks.
+NON_DATA_VISUAL_TYPES = {"textbox", "shape", "basicShape", "image", "actionButton"}
 
 
 def legacy_default_theme_config(version: str = "5.68") -> dict[str, Any]:
@@ -289,13 +294,69 @@ def validate_legacy_report_json(report: dict[str, Any]) -> list[str]:
             if not isinstance(single_visual, dict):
                 errors.append(f"sections[{section_index}].visualContainers[{visual_index}] missing singleVisual")
                 continue
-            if not single_visual.get("visualType"):
+            visual_type = single_visual.get("visualType")
+            if not visual_type:
                 errors.append(f"sections[{section_index}].visualContainers[{visual_index}] missing visualType")
-            if "projections" not in single_visual:
-                errors.append(f"sections[{section_index}].visualContainers[{visual_index}] missing projections")
-            if "prototypeQuery" not in single_visual:
-                errors.append(f"sections[{section_index}].visualContainers[{visual_index}] missing prototypeQuery")
+            if visual_type not in NON_DATA_VISUAL_TYPES:
+                if "projections" not in single_visual:
+                    errors.append(f"sections[{section_index}].visualContainers[{visual_index}] missing projections")
+                if "prototypeQuery" not in single_visual:
+                    errors.append(f"sections[{section_index}].visualContainers[{visual_index}] missing prototypeQuery")
     return errors
+
+
+def legacy_textbox_container(
+    *,
+    name: str,
+    text: str,
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+    z: float,
+    tab_order: int | None = None,
+    font_size_pt: int = 20,
+    bold: bool = True,
+) -> dict[str, Any]:
+    """Return a title/label textbox visual container (no field bindings)."""
+
+    text_style: dict[str, Any] = {"fontSize": f"{font_size_pt}pt"}
+    if bold:
+        text_style["fontWeight"] = "bold"
+    visual_config = {
+        "name": name,
+        "layouts": [
+            {
+                "id": 0,
+                "position": {
+                    "x": x,
+                    "y": y,
+                    "z": z,
+                    "width": width,
+                    "height": height,
+                    "tabOrder": tab_order if tab_order is not None else int(z),
+                },
+            }
+        ],
+        "singleVisual": {
+            "visualType": "textbox",
+            "drillFilterOtherVisuals": True,
+            "objects": {
+                "general": [
+                    {"properties": {"paragraphs": [{"textRuns": [{"value": text, "textStyle": text_style}]}]}}
+                ]
+            },
+        },
+    }
+    return {
+        "config": json.dumps(visual_config, separators=(",", ":")),
+        "filters": "[]",
+        "height": height,
+        "width": width,
+        "x": x,
+        "y": y,
+        "z": z,
+    }
 
 
 def validate_folder_pbir_structure(report_dir: Path) -> list[str]:
@@ -331,3 +392,165 @@ def validate_folder_pbir_structure(report_dir: Path) -> list[str]:
                 if visual_data.get("name") != visual_dir.name:
                     errors.append(f"visual name mismatch for {visual_dir.name}")
     return errors
+
+
+# --------------------------------------------------------------------------- CLI
+
+
+def _load_report(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _save_report(path: Path, report: dict[str, Any]) -> None:
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(report, indent=2, ensure_ascii=True) + "\n")
+
+
+def _find_section(report: dict[str, Any], name: str) -> dict[str, Any]:
+    for section in report.get("sections", []):
+        if section.get("name") == name:
+            return section
+    known = ", ".join(s.get("name", "?") for s in report.get("sections", []))
+    raise SystemExit(f"ERROR: section {name!r} not found. Sections: {known}")
+
+
+def _existing_visual_names(section: dict[str, Any]) -> set[str]:
+    names: set[str] = set()
+    for container in section.get("visualContainers", []):
+        try:
+            names.add(json.loads(container["config"])["name"])
+        except Exception:
+            continue
+    return names
+
+
+def _next_z_and_tab(section: dict[str, Any]) -> tuple[int, int]:
+    max_z = 0
+    max_tab = 0
+    for container in section.get("visualContainers", []):
+        max_z = max(max_z, int(container.get("z", 0)))
+        try:
+            position = json.loads(container["config"])["layouts"][0]["position"]
+            max_tab = max(max_tab, int(position.get("tabOrder", 0)))
+        except Exception:
+            continue
+    return max_z + 1, max_tab + 1
+
+
+def _parse_field_specs(columns: list[str], measures: list[str]) -> list[dict[str, str]]:
+    fields: list[dict[str, str]] = []
+    for kind, specs in (("column", columns), ("measure", measures)):
+        for spec in specs:
+            if "=" not in spec:
+                raise SystemExit(f"ERROR: field spec {spec!r} must look like Table.Field=Role (e.g. Sales.Total Revenue=Y)")
+            ref, role = spec.rsplit("=", 1)
+            if "." not in ref:
+                raise SystemExit(f"ERROR: field spec {spec!r} must qualify the field as Table.Field")
+            table, name = ref.split(".", 1)
+            fields.append(legacy_field(table.strip(), name.strip(), role.strip(), kind=kind))
+    if not fields:
+        raise SystemExit("ERROR: at least one --column or --measure is required")
+    return fields
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Edit and validate PBIR-Legacy report.json files with known-good visual shapes."
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_validate = sub.add_parser("validate", help="Structurally validate a legacy report.json")
+    p_validate.add_argument("report", type=Path)
+
+    p_page = sub.add_parser("add-page", help="Append an empty page (section)")
+    p_page.add_argument("report", type=Path)
+    p_page.add_argument("--name", required=True, help="Section name, e.g. ReportSectionDetail (letters/digits/_/-)")
+    p_page.add_argument("--display", required=True, help="Page display name shown on the tab")
+    p_page.add_argument("--width", type=int, default=1280)
+    p_page.add_argument("--height", type=int, default=720)
+
+    p_visual = sub.add_parser("add-visual", help="Append a data visual to a page")
+    p_visual.add_argument("report", type=Path)
+    p_visual.add_argument("--section", required=True, help="Section name the visual is added to")
+    p_visual.add_argument("--name", required=True, help="Unique visual name, letters/digits/_/- only")
+    p_visual.add_argument("--type", required=True, dest="visual_type",
+                          help="Native visual type, e.g. card, slicer, lineChart, clusteredBarChart, clusteredColumnChart, pieChart, donutChart, tableEx, pivotTable")
+    p_visual.add_argument("--column", action="append", default=[],
+                          help="Column binding Table.Column=Role (repeatable). Roles: Category, Y, Values, Series, X, Rows, Tooltips")
+    p_visual.add_argument("--measure", action="append", default=[],
+                          help="Measure binding Table.Measure=Role (repeatable)")
+    p_visual.add_argument("--x", type=float, required=True)
+    p_visual.add_argument("--y", type=float, required=True)
+    p_visual.add_argument("--width", type=float, required=True)
+    p_visual.add_argument("--height", type=float, required=True)
+    p_visual.add_argument("--z", type=int, default=None)
+    p_visual.add_argument("--tab-order", type=int, default=None)
+    p_visual.add_argument("--title", default=None, help="Optional visual title text")
+
+    p_text = sub.add_parser("add-textbox", help="Append a title/label textbox to a page")
+    p_text.add_argument("report", type=Path)
+    p_text.add_argument("--section", required=True)
+    p_text.add_argument("--name", required=True)
+    p_text.add_argument("--text", required=True)
+    p_text.add_argument("--x", type=float, required=True)
+    p_text.add_argument("--y", type=float, required=True)
+    p_text.add_argument("--width", type=float, required=True)
+    p_text.add_argument("--height", type=float, required=True)
+    p_text.add_argument("--z", type=int, default=None)
+    p_text.add_argument("--tab-order", type=int, default=None)
+    p_text.add_argument("--font-size", type=int, default=20)
+
+    args = parser.parse_args(argv)
+    report_path: Path = args.report
+    if not report_path.is_file():
+        raise SystemExit(f"ERROR: {report_path} not found")
+    report = _load_report(report_path)
+
+    if args.command == "validate":
+        errors = validate_legacy_report_json(report)
+        if errors:
+            for error in errors:
+                print(f"ERROR: {error}")
+            return 1
+        print("legacy report.json structure: OK")
+        return 0
+
+    if args.command == "add-page":
+        if any(s.get("name") == args.name for s in report.get("sections", [])):
+            raise SystemExit(f"ERROR: section {args.name!r} already exists")
+        report.setdefault("sections", []).append(
+            legacy_section(name=args.name, display_name=args.display,
+                           visual_containers=[], width=args.width, height=args.height)
+        )
+        _save_report(report_path, report)
+        print(f"added page {args.name} ({args.display})")
+        return 0
+
+    section = _find_section(report, args.section)
+    if args.name in _existing_visual_names(section):
+        raise SystemExit(f"ERROR: visual name {args.name!r} already exists in section {args.section!r}")
+    next_z, next_tab = _next_z_and_tab(section)
+    z = args.z if args.z is not None else next_z
+    tab_order = args.tab_order if args.tab_order is not None else next_tab
+
+    if args.command == "add-visual":
+        fields = _parse_field_specs(args.column, args.measure)
+        container = legacy_visual_container(
+            name=args.name, visual_type=args.visual_type, fields=fields,
+            x=args.x, y=args.y, width=args.width, height=args.height,
+            z=z, tab_order=tab_order, title=args.title,
+        )
+    else:
+        container = legacy_textbox_container(
+            name=args.name, text=args.text,
+            x=args.x, y=args.y, width=args.width, height=args.height,
+            z=z, tab_order=tab_order, font_size_pt=args.font_size,
+        )
+    section.setdefault("visualContainers", []).append(container)
+    _save_report(report_path, report)
+    print(f"added {args.command.replace('add-', '')} {args.name} to {args.section} at ({args.x},{args.y}) {args.width}x{args.height}, tabOrder {tab_order}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

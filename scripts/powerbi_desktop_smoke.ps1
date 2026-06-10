@@ -311,7 +311,13 @@ try {
     $process = Start-Process -FilePath $desktopPath -ArgumentList "`"$($resolvedReport.Path)`"" -PassThru
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     $sawWindow = $false
+    $projectTitleSeen = $false
+    $projectBaseName = [System.IO.Path]::GetFileNameWithoutExtension($reportItem.Name)
 
+    # A fresh Power BI Desktop window titles itself "Untitled" and already exposes
+    # "Report view"/"Data view" UI elements while the project is still hydrating, so
+    # neither proves the report loaded. Only the window title binding to the project
+    # name does. Wait for that title (or an error) until the deadline.
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Seconds 2
         $process.Refresh()
@@ -327,10 +333,16 @@ try {
                 $uiFindings = @($matched)
                 break
             }
-            if ($windowTitle -match [regex]::Escape([System.IO.Path]::GetFileNameWithoutExtension($reportItem.Name))) {
-                break
-            }
-            if ($windowText -contains "Report view" -or $windowText -contains "Data view" -or $windowText -contains "Model view") {
+            if ($windowTitle -match [regex]::Escape($projectBaseName)) {
+                $projectTitleSeen = $true
+                # Give the canvas a moment to paint, then rescan once for errors
+                # that only surface after the report hydrates.
+                Start-Sleep -Seconds 5
+                $windowText = @(Get-WindowText -Process $process)
+                $matched = $windowText | Where-Object { $blockingRegex.IsMatch($_) }
+                if ($matched) {
+                    $uiFindings = @($matched)
+                }
                 break
             }
         }
@@ -374,8 +386,13 @@ try {
         $status = "FAIL"
     } elseif ($uiFindings.Count -gt 0 -or $blockingLogFindings.Count -gt 0) {
         $status = "FAIL"
-    } elseif ($sawWindow) {
+    } elseif ($projectTitleSeen) {
         $status = "PASS"
+    } elseif ($sawWindow) {
+        # Desktop opened but the window never bound to the project before the
+        # timeout. The report load was not proven; do not treat this as Desktop
+        # validation evidence.
+        $status = "INCONCLUSIVE"
     } else {
         $status = "UNKNOWN"
     }
@@ -389,6 +406,7 @@ try {
         refreshAttempted = [bool]$Refresh
         processId = if ($process) { $process.Id } else { $null }
         processExited = if ($process) { $process.HasExited } else { $null }
+        projectTitleSeen = $projectTitleSeen
         mainWindowTitle = if ($process -and -not $process.HasExited) { $process.MainWindowTitle } else { $null }
         mainWindowHandle = if ($process -and -not $process.HasExited) { $process.MainWindowHandle.ToString() } else { $null }
         screenshotPath = $screenshotPath

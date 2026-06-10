@@ -1,0 +1,7 @@
+relationship SalesDate
+	fromColumn: Sales.Date
+	toColumn: Date.Date
+
+relationship SalesProduct
+	fromColumn: Sales.ProductID
+	toColumn: Product.ProductID

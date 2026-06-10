@@ -1,242 +1,91 @@
 # Power BI Desktop Compatibility
 
-Use this reference whenever the target is local Power BI Desktop, when choosing report storage, or when debugging Desktop load/render errors.
+Read this when Desktop throws an error, when choosing report storage for an unusual
+case, or before claiming Desktop validation.
 
 ## Contents
 
-- Current Microsoft Guidance
 - Format Selection
-- PBIR Folder Structure
-- PBIR-Legacy Compatibility Structure
-- Legacy Visual Container Skeleton
-- Desktop-Compatible TMDL Notes
+- Evidence Status
 - Desktop Runtime Validation
 - Error Triage
 - Validation Rule
 
-## Current Microsoft Guidance
-
-As of the last skill review date, Microsoft documents:
-
-- Power BI Projects (PBIP) are preview.
-- PBIR is the source-control-friendly enhanced report format for externally editable reports.
-- TMDL is the source-control-friendly semantic model format.
-- PBIR-Legacy `report.json` is required for `definition.pbir` version `1.0`, but Microsoft does not document it as the modern externally editable report format.
-- PBIR `definition\` is required when saving reports in enhanced metadata format.
-
-Recheck `references/microsoft-docs.md` before relying on these defaults for a new Desktop release.
-
-Observed compatibility caution:
-
-- Power BI Desktop May 2026 has been observed failing to hydrate at least one directly authored PBIR folder report with `definition.pbir` version `4.0`, even after semantic model load, by looking for legacy `sections[].visualContainers[]`. Direct-authored PBIR folder metadata can pass schema/static lint and still fail Desktop render. Treat directly authored PBIR folder reports as Desktop-render-risk until a Desktop/Fabric-created PBIR baseline or open validation proves pages and visuals render.
-
 ## Format Selection
 
-Preferred:
+- **New from-scratch builds**: PBIR-Legacy via the bundled template (`definition.pbir`
+  version `1.0` + root `report.json`). This is the path proven to render from
+  direct authoring.
+- **Existing Desktop/Fabric-created PBIR projects** (`definition.pbir` version `4.0+`
+  with `definition/`): stay in PBIR folder format; validate every edited file against
+  its own declared `$schema`; preserve object names.
+- Never mix: a version `1.0` report with only `definition/` files (or both storage
+  styles at once) is a blocking storage mismatch — Desktop expects root
+  `report.json` with `sections[].visualContainers[]` for version `1.0`.
 
-- Semantic model: TMDL.
-- Report: PBIR folder format from a Desktop/Fabric-created PBIR project or template.
-- `definition.pbir` version: `4.0+`.
+Microsoft documents PBIR as the modern source-control-friendly format and
+PBIR-Legacy as not externally editable; in practice, directly authored PBIR folder
+reports have failed Desktop hydration without a Desktop-created baseline, while
+directly authored PBIR-Legacy renders. Disclose this tradeoff when the user asks for
+PBIR specifically: offer to start from a Desktop-created PBIR baseline they provide,
+or deliver PBIR-Legacy that Desktop can re-save as PBIR.
 
-Compatibility path:
+## Evidence Status
 
-- Report: PBIR-Legacy root `report.json`.
-- `definition.pbir` version: `1.0`.
-- Use for existing legacy projects, repair, or explicit draft compatibility work.
+- Desktop May 2026 was observed failing to hydrate a directly authored PBIR folder
+  report (`definition.pbir` 4.0) by looking for legacy `visualContainers`, even
+  though every file passed schema checks.
+- Desktop 2.155 (June 2026, Store) opened and rendered the bundled template
+  (PBIR-Legacy: textbox, cards, slicer, line/bar charts, table; TMDL model with
+  relationships and marked date table) scaffolded by `scripts/scaffold_pbip.py` —
+  smoke status PASS with window title bound to the project.
 
-Do not claim Desktop render compatibility for directly authored report metadata until Desktop, Fabric, or an equivalent loader proves pages and visuals render.
-
-## PBIR Folder Structure
-
-```text
-<project>.Report/
-  definition.pbir
-  definition/
-    report.json
-    version.json
-    pages/
-      pages.json
-      <page_name>/
-        page.json
-        visuals/
-          <visual_id>/
-            visual.json
-            mobile.json
-```
-
-`definition.pbir` example:
-
-```json
-{
-  "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definitionProperties/2.0.0/schema.json",
-  "version": "4.0",
-  "datasetReference": {
-    "byPath": {
-      "path": "../<project>.SemanticModel"
-    }
-  }
-}
-```
-
-PBIR files must validate against their own `$schema` declarations.
-
-If `definition/report.json` contains `reportVersionAtImport`, it must be a string such as `"5.68"` when the declared schema requires that type. Do not serialize it as an object copied from unrelated report metadata.
-
-Schema versions can change field shapes. For example, Microsoft examples show report schema `1.0.0` using a string `reportVersionAtImport`, while newer Fabric report definition examples show report schema `3.1.0` using an object with `visual`, `report`, and `page`. Always validate against the exact `$schema` declared by the file instead of copying a shape across schema versions.
-
-## PBIR-Legacy Compatibility Structure
-
-```text
-<project>.Report/
-  definition.pbir
-  report.json
-```
-
-`definition.pbir`:
-
-```json
-{
-  "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definitionProperties/2.0.0/schema.json",
-  "version": "1.0",
-  "datasetReference": {
-    "byPath": {
-      "path": "../<project>.SemanticModel"
-    }
-  }
-}
-```
-
-Minimal Desktop-compatible legacy `report.json` shape:
-
-```json
-{
-  "config": "{\"version\":\"5.68\",\"themeCollection\":{\"baseTheme\":{\"name\":\"CY25SU12\",\"version\":{\"visual\":\"2.5.0\",\"page\":\"2.3.0\",\"report\":\"3.1.0\"},\"type\":2}},\"activeSectionIndex\":0,\"defaultDrillFilterOtherVisuals\":true,\"settings\":{\"useNewFilterPaneExperience\":true,\"allowChangeFilterTypes\":true,\"useStylableVisualContainerHeader\":true,\"exportDataMode\":1,\"useDefaultAggregateDisplayName\":true,\"useEnhancedTooltips\":true}}",
-  "layoutOptimization": 0,
-  "resourcePackages": [
-    {
-      "resourcePackage": {
-        "disabled": false,
-        "items": [
-          {
-            "name": "CY25SU12",
-            "path": "BaseThemes/CY25SU12.json",
-            "type": 202
-          }
-        ],
-        "name": "SharedResources",
-        "type": 2
-      }
-    }
-  ],
-  "sections": [
-    {
-      "config": "{}",
-      "displayName": "Overview",
-      "displayOption": 1,
-      "filters": "[]",
-      "height": 720,
-      "name": "ReportSectionOverview",
-      "visualContainers": [],
-      "width": 1280
-    }
-  ]
-}
-```
-
-The exact base theme name/version can vary by Desktop release. Prefer theme metadata from a Desktop-created project using the same Desktop version.
-
-## Legacy Visual Container Skeleton
-
-Each entry in `sections[].visualContainers[]` must include:
-
-```json
-{
-  "config": "{\"name\":\"...\",\"layouts\":[...],\"singleVisual\":{...}}",
-  "filters": "[]",
-  "height": 300,
-  "width": 500,
-  "x": 24,
-  "y": 80,
-  "z": 1
-}
-```
-
-The stringified `config` JSON should include:
-
-- `name`
-- `layouts[0].position`
-- `singleVisual.visualType`
-- `singleVisual.projections`
-- `singleVisual.prototypeQuery`
-
-Use known native visual type strings from Desktop-generated files or proven fixtures.
-
-## Desktop-Compatible TMDL Notes
-
-For local Desktop drafts, emit a conservative TMDL subset:
-
-- Do not emit relationship `cardinality:`.
-- Do not emit culture `contentType:`.
-- Do not emit direct table-level `description:` unless loader validation proves support.
-- Keep rich descriptions and synonyms in manifest or supported metadata when Desktop rejects them in TMDL.
-- For generated measure TMDL, prefer a single-line DAX expression after `measure <name> =`. Multi-line generated expressions can deserialize incorrectly if metadata lines are interpreted as part of the DAX expression; use a real serializer or Desktop-generated fixture before relying on multi-line forms.
+Re-verify with the smoke script after Desktop upgrades; record results here.
 
 ## Desktop Runtime Validation
 
-Desktop verification has multiple layers. Passing one does not prove the others:
+Layers, in order — passing one does not prove the next:
 
-- Static PBIP/PBIR/TMDL lint proves file shape only.
-- Desktop open proves the artifact can be loaded.
-- Refresh/load and row counts prove imported data is present.
-- Live DAX execution proves measures parse and run against the loaded model.
-- Report screenshots prove the canvas renders visible pages and visuals.
+1. Static lint proves file shape only.
+2. Desktop open (smoke `status: PASS`, which requires the window title to bind to
+   the project — an open "Untitled" window proves nothing) proves load + render.
+3. Refresh (`-Refresh`, or TOM `RequestRefresh(Full)` against the local Analysis
+   Services instance) proves imported data loads. PBIP projects open with empty
+   visuals and a "tables are incomplete or no data" banner until refreshed — that
+   banner is the expected pre-refresh state, not a failure.
+4. Row counts and DAX smoke (`EVALUATE ROW("v", [Measure])` via ADOMD) prove the
+   model computes. Modern Desktop models can reject XMLA `ProcessFull`; use TOM.
+5. The smoke screenshot (process-bound `window_print`) is the render evidence.
 
-For local Desktop models, prefer this sequence:
-
-1. Open the exact deliverable `.pbip`, `.pbir`, or `.pbix` in Power BI Desktop.
-2. Discover the newest local Analysis Services workspace for the target Desktop process, including `msmdsrv.port.txt`.
-3. Use TOM `RequestRefresh(Full)` for refresh/admin operations when TOM is available. Modern Desktop tabular metadata models can reject XMLA `ProcessFull` with storage-engine metadata errors.
-4. Use ADOMD or equivalent query tooling for row counts and DAX smoke queries such as `EVALUATE ROW("Value", [Measure])`.
-5. Query DMV/TOM measure metadata and fail if live expressions contain `formatString:`, `displayFolder:`, `description:`, or `SYNTAXERROR`.
-6. Capture the report canvas by the target Power BI Desktop process/window handle. Foreground or primary-screen capture is fallback evidence only.
-
-If the environment lacks .NET SDK, NuGet CLI, Tabular Editor, or pbi-tools, try installed Power BI/TOM DLLs first, then a temporary NuGet download of `Microsoft.AnalysisServices.retail.amd64` when network access and policy allow it. Record the exact method and version in the manifest.
+Desktop does not watch project files: restart it (or re-run the smoke) after
+external edits before judging whether changes loaded.
 
 ## Error Triage
 
-| Desktop error | Likely cause | Required remediation |
+| Desktop error | Likely cause | Remediation |
 |---|---|---|
-| Schema says `reportVersionAtImport` must be a string | PBIR `definition/report.json` emitted object metadata where the declared schema expects a string | Change the field to a schema-valid string such as `"5.68"` or regenerate from a Desktop/Fabric baseline that matches the schema |
-| Page or visual disappears after renaming/copying folders | PBIR object folder names do not comply with naming conventions or no longer match JSON `name` fields/references | Restore compliant names and exact folder/JSON identity alignment; preserve Desktop-generated names when editing existing reports |
-| `Values for the 'pageBinding.name' property must be unique` | Copied pages, drillthrough, or tooltip metadata reused the same page binding name | Assign unique pageBinding names and validate copied references |
-| Bookmark state disappears after copying | Copied bookmark references point to pages/visuals that do not exist in the target report | Copy dependent pages/visuals too, or remove/repair invalid bookmark references before Desktop save |
-| Desktop ignores external changes until restart | Desktop does not watch project files edited by external tools | Restart Desktop before judging whether external edits loaded |
-| External M edits disappear | `.pbi/unappliedChanges.json` existed and was applied, overwriting semantic model query metadata | Inspect or remove stale unapplied changes before external edits; document the risk in manifest |
-| `M Engine error: Token ',' expected.` | Generated Power Query M has malformed list/index/function-call syntax, often around double braces, row indexing, `Table.SelectColumns`, `Table.TransformColumnTypes`, or `Table.ExpandTableColumn` | Fix the generated M, run static M lint, then prove refresh through Desktop/TOM |
-| Cards show `(Blank)` or Desktop warns tables have incomplete/no data | Model metadata loaded but imported data was not refreshed or has zero rows | Refresh via TOM where possible, then run row-count queries against key fact and dimension tables |
-| XMLA `ProcessFull` returns a storage-engine metadata error | The Desktop model uses modern tabular metadata that should be refreshed through Tabular APIs | Use TOM `RequestRefresh(Full)` for refresh/admin operations and ADOMD for queries |
-| Measure returns `SYNTAXERROR` or DMV expression contains `formatString:` | TMDL measure expression serialization polluted the DAX expression with metadata lines | Re-serialize measures with Desktop-safe single-line DAX or a real TMDL serializer, then rerun live DAX smoke |
-| `Unsupported property - cardinality` | Relationship TMDL includes unsupported property | Remove `cardinality:` from `relationships.tmdl` |
-| `Unsupported property - contentType` | Culture TMDL includes unsupported property | Remove `contentType:` or omit culture file |
-| `Unsupported property - description` | TMDL description emitted in unsupported context | Remove direct unsupported description properties |
-| `Property QueryGroup of object "expression <name>" refers to an object which cannot be found` | Direct-authored TMDL assigned a named expression or partition to a missing query group | Define the matching `queryGroup` object or remove `queryGroup:` from the generated expression/partition |
-| `The '<name>' measure cannot be created because a column with the same name already exists` / `PFE_XL_MEASURE_COLUMN_ALREADY_EXIST` | The model contains a measure whose name collides with a column name, such as both column `ValueA` and measure `ValueA` | Rename the measure to a descriptive name such as `Value A Total` and update DAX and visual references |
-| `Cannot read properties of undefined (reading 'customTheme')` | Missing or incomplete report theme metadata | Repair `themeCollection` and resource package metadata; prefer metadata from Desktop-created project |
-| `Cannot read properties of undefined (reading 'visualContainers')` | Report storage mode and report shape mismatch, or Desktop cannot hydrate directly authored PBIR folder metadata | Verify `definition.pbir` version and actual files. For modern PBIR, use a Desktop/Fabric-created PBIR baseline. For compatibility repair, switch to PBIR-Legacy `definition.pbir` version `1.0` with root `report.json` containing `sections[].visualContainers[]` |
-| Data loads but no report pages appear | Report layer ignored or wrong report storage mode | Check `definition.pbir` version, `definition/` versus root `report.json`, page order, and opened project path |
-| Save/open errors from long paths or synced folders | PBIP folder/file paths exceed default Windows/Desktop limits, or project is saved directly in OneDrive/SharePoint | Use a short local output root and avoid direct OneDrive/SharePoint Desktop save targets |
+| `Unsupported property - cardinality` | `cardinality:` in relationships.tmdl | Remove it; supported relationship metadata expresses cardinality |
+| `Unsupported property - contentType` | `contentType:` in culture TMDL | Remove it or omit the culture file |
+| `Unsupported property - description` | table-level `description:` | Remove; keep descriptions in the manifest |
+| `Property QueryGroup ... refers to an object which cannot be found` | `queryGroup:` without a declared `queryGroup` object | Declare the group or remove the property |
+| `The '<name>' measure cannot be created because a column with the same name already exists` (`PFE_XL_MEASURE_COLUMN_ALREADY_EXIST`) | measure/column name collision | Rename the measure; update DAX and visual `queryRef` values |
+| Measure returns `SYNTAXERROR` / live expression contains `formatString:` | multi-line TMDL measure polluted the DAX | Re-serialize as single-line `measure <name> = <DAX>` |
+| `M Engine error: Token ',' expected.` | malformed generated M (double braces, bad list args) | Fix per Generated M Safety rules; re-lint |
+| `Cannot read properties of undefined (reading 'visualContainers')` | report storage mismatch, or direct-authored PBIR folder report Desktop cannot hydrate | Use the template (PBIR-Legacy, `definition.pbir` 1.0 + root report.json) or a Desktop-created PBIR baseline |
+| `Cannot read properties of undefined (reading 'customTheme')` | missing/incomplete theme metadata | Restore `themeCollection.baseTheme` + matching `resourcePackages` entry (template has both) |
+| Page/visual disappears after rename/copy | folder/JSON `name` mismatch or non-compliant name | Restore exact name alignment; letters/digits/_/- only |
+| `Values for the 'pageBinding.name' property must be unique` | copied pages/drillthrough/tooltips share a binding name | Assign unique pageBinding names |
+| Bookmark state disappears after copy | bookmark references pages/visuals absent from the target | Copy dependencies or repair references before save |
+| Cards show `(Blank)` / "tables have incomplete or no data" | data not refreshed yet (normal for fresh PBIP) | Refresh (smoke `-Refresh` or TOM); then check row counts |
+| External M edits disappear | `.pbi/unappliedChanges.json` was applied over them | Inspect/clear stale unapplied changes before editing |
+| Power Query privacy/firewall prompt | cross-privacy-boundary merge | Set privacy levels; avoid unsafe merges |
+| Save/open errors, long paths, synced folders | >260-char paths or OneDrive/SharePoint target | Short local output root |
+| Data loads but no report pages | wrong storage mode or wrong project opened | Check `definition.pbir` version vs files present; confirm the opened path |
 
 ## Validation Rule
 
-Never promote a build to `DESKTOP_VERIFIED` unless Desktop or an equivalent supported loader proves:
-
-- the semantic model loads,
-- imported data is refreshed or proven loaded,
-- expected key table row counts are present,
-- live DAX smoke tests pass where execution tooling is available,
-- at least one report page is visible,
-- at least one visual renders,
-- screenshot evidence is bound to the target process/window or clearly labeled as fallback,
-- no blocking Desktop error appears.
-
-A model-only load is not Desktop report validation.
+Never claim `DESKTOP_VERIFIED` unless the smoke (or an equivalent loader) proved:
+model loads, at least one page and visual render with the window bound to the
+project, screenshot captured (process-bound, or fallback clearly labeled), and no
+blocking UI/log errors. Add refresh + row counts + DAX smoke when claiming the data
+layer works. A model-only load is not report validation.

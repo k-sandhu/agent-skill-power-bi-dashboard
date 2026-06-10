@@ -48,6 +48,16 @@ PBIR_SERVICE_MAX_PAGES = 1000
 PBIR_SERVICE_MAX_VISUALS_PER_PAGE = 1000
 GENERATED_REPORT_VISUAL_DENSITY_WARN_THRESHOLD = 12
 
+# Visual types that legitimately have no field bindings. These are exempt from
+# projections/prototypeQuery requirements but still need layout and tab order.
+NON_DATA_VISUAL_TYPES = {
+    "textbox",
+    "shape",
+    "basicShape",
+    "image",
+    "actionButton",
+}
+
 UNSUPPORTED_TMDL_PATTERNS = [
     ("relationship cardinality", re.compile(r"^\s*cardinality\s*:", re.MULTILINE)),
     ("culture contentType", re.compile(r"^\s*contentType\s*:", re.MULTILINE)),
@@ -854,11 +864,15 @@ def lint_legacy_visual_container(ctx: LintContext, report_path: Path, section_in
     if not isinstance(single_visual, dict):
         ctx.error("legacy_visual_missing_singleVisual", f"Visual {section_index}.{visual_index} missing singleVisual.", report_path)
         return
-    if not single_visual.get("visualType"):
+    visual_type = single_visual.get("visualType")
+    if not visual_type:
         ctx.error("legacy_visual_missing_type", f"Visual {section_index}.{visual_index} missing visualType.", report_path)
-    if "projections" not in single_visual:
+    # Decorative and navigation visuals (titles, shapes, images, buttons) carry no
+    # field bindings, so projections/prototypeQuery are only required for data visuals.
+    is_data_visual = visual_type not in NON_DATA_VISUAL_TYPES
+    if is_data_visual and "projections" not in single_visual:
         ctx.error("legacy_visual_missing_projections", f"Visual {section_index}.{visual_index} missing projections.", report_path)
-    if "prototypeQuery" not in single_visual:
+    if is_data_visual and "prototypeQuery" not in single_visual:
         ctx.error("legacy_visual_missing_query", f"Visual {section_index}.{visual_index} missing prototypeQuery.", report_path)
     layouts = config.get("layouts")
     position = None

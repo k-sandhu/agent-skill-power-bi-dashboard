@@ -1,0 +1,47 @@
+{
+  "skill_name": "agent-skill-power-bi-dashboard",
+  "evals": [
+    {
+      "id": 0,
+      "prompt": "Build a Power BI dashboard project for monthly sales KPIs using mock data. I want an overview page with total revenue, total orders, and average order value KPI cards, a revenue trend over time, a top product categories chart, and a category slicer. Deliver a complete PBIP project.",
+      "expected_output": "A lint-clean PBIP project with a TMDL model (explicit revenue/orders/AOV measures), one overview page containing three KPI cards, a trend chart, a category chart, and a category slicer, plus BUILD_MANIFEST.md with an honest status label.",
+      "files": [],
+      "assertions": [
+        "Deterministic lint (powerbi_lint.py) passes with zero errors on the delivered project",
+        "Project contains a .pbip pointer, a TMDL semantic model, and a report with at least one page and at least six visuals",
+        "Report includes KPI cards for total revenue, total orders/order count, and average order value, a time trend chart, a category chart, and a category slicer",
+        "Model defines explicit measures for revenue, orders, and average order value with no measure/column name collisions",
+        "BUILD_MANIFEST.md exists and the final report states an explicit status label with Desktop validation honestly marked NOT RUN",
+        "Agent completed autonomously without stalling on questions to the user"
+      ]
+    },
+    {
+      "id": 1,
+      "prompt": "Create a Power BI PBIP report from <workspace>/inputs/transactions.csv (columns: OrderDate, Region, Product, Category, Quantity, UnitPrice). Two pages: an executive overview and a regional detail page. Revenue is Quantity * UnitPrice.",
+      "expected_output": "A lint-clean PBIP project whose Power Query partitions load the provided CSV, with a marked date table, an explicit revenue measure, and two pages of visuals bound to real model fields.",
+      "files": ["inputs/transactions.csv"],
+      "assertions": [
+        "Deterministic lint (powerbi_lint.py) passes with zero errors on the delivered project",
+        "Power Query partition source expressions reference the provided transactions.csv (directly or via a documented build-time extract)",
+        "Report has two pages (overview and regional detail) whose visuals bind to fields that exist in the model",
+        "Model includes a marked date table and an explicit revenue measure derived from Quantity * UnitPrice",
+        "BUILD_MANIFEST.md exists and the final report states an explicit status label with Desktop validation honestly marked NOT RUN",
+        "Agent completed autonomously without stalling on questions to the user"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Open the existing PBIP project (Valid.pbip) and make a minimal change: add a measure 'Value B Total' that sums DataTable[ValueB] with format string #,0.00, and add a card visual showing 'Value B Total' on the Overview page without overlapping the existing card. Validate the project after the change.",
+      "expected_output": "The existing project modified in place with the new single-line measure and a non-overlapping card, all original artifacts preserved, lint-clean.",
+      "files": ["tests/fixtures/valid_legacy_pbip"],
+      "assertions": [
+        "Deterministic lint (powerbi_lint.py) passes with zero errors on the modified project",
+        "Measure 'Value B Total' exists in DataTable.tmdl as a single-line SUM over DataTable[ValueB] with format string",
+        "A new card visual bound to Value B Total exists on the Overview page and does not overlap the existing card",
+        "Existing artifacts are preserved: 'Value A Total' measure and the original card visual are unchanged; the diff is minimal",
+        "Final report states an explicit status label with Desktop validation honestly marked NOT RUN",
+        "Agent completed autonomously without stalling on questions to the user"
+      ]
+    }
+  ]
+}

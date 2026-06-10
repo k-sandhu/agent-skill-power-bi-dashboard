@@ -1,0 +1,44 @@
+table Sales
+
+	measure 'Total Revenue' = SUM('Sales'[Revenue])
+		formatString: #,0.00
+
+	measure 'Total Units' = SUM('Sales'[Units])
+		formatString: #,0
+
+	measure 'Revenue per Unit' = DIVIDE([Total Revenue], [Total Units])
+		formatString: #,0.00
+
+	column Date
+		dataType: dateTime
+		isHidden
+		summarizeBy: none
+		sourceColumn: Date
+
+	column ProductID
+		dataType: int64
+		isHidden
+		summarizeBy: none
+		sourceColumn: ProductID
+
+	column Units
+		dataType: int64
+		isHidden
+		summarizeBy: none
+		sourceColumn: Units
+
+	column Revenue
+		dataType: double
+		isHidden
+		summarizeBy: none
+		sourceColumn: Revenue
+
+	partition Sales = m
+		mode: import
+		source =
+				let
+					Source = Csv.Document(File.Contents("__DATA_DIR__\sales.csv"), [Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.Csv]),
+					Promoted = Table.PromoteHeaders(Source, [PromoteAllScalars = true]),
+					Typed = Table.TransformColumnTypes(Promoted, {{"Date", type date}, {"ProductID", Int64.Type}, {"Units", Int64.Type}, {"Revenue", type number}})
+				in
+					Typed
